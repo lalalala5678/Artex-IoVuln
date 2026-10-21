@@ -874,6 +874,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sync/scopesentry/projects", s.syncSSProjects)
 	mux.HandleFunc("GET /api/sync/scopesentry/tasks", s.syncSSTasks)
 	mux.HandleFunc("POST /api/sync/scopesentry/sync", s.syncSSRun)
+	// 资产同步 — FOFA 数据源
+	mux.HandleFunc("GET /api/sync/fofa/status", s.syncFofaStatus)
+	mux.HandleFunc("POST /api/sync/fofa/datasource", s.syncFofaDatasource)
+	mux.HandleFunc("POST /api/sync/fofa/query", s.syncFofaQuery)
+	mux.HandleFunc("POST /api/sync/fofa/sync", s.syncFofaRun)
 	// Skill CRUD (文件系统)
 	mux.HandleFunc("GET /api/skills", s.fsListSkills)
 	mux.HandleFunc("POST /api/skills", s.fsCreateSkill)

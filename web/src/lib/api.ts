@@ -78,6 +78,7 @@ import type {
   SkillItem,
   SSProject,
   SSTask,
+  FofaRow,
   Stats,
   Task,
   TaskArchive,
@@ -1136,6 +1137,33 @@ export const api = {
       warnings: string[] | null;
       errors: string[] | null;
     }>("/sync/scopesentry/sync", body),
+
+  // ---- 资产同步 (FOFA 数据源) ----
+  fofaStatus: () =>
+    get<{ configured: boolean; reachable: boolean; email: string }>("/sync/fofa/status"),
+  fofaDatasource: (body: { email?: string; key?: string }) =>
+    post<{ configured: boolean; email: string }>("/sync/fofa/datasource", body),
+  fofaQuery: (body: { query: string; size?: number }) =>
+    post<{ total: number; mode: string; rows: FofaRow[] }>("/sync/fofa/query", body).then((r) => ({
+      ...r,
+      rows: arr(r.rows),
+    })),
+  fofaSync: (body: {
+    query: string;
+    size?: number;
+    create_company?: boolean;
+    company_name?: string;
+    page_size?: number;
+  }) =>
+    post<{
+      synced: Record<string, number>;
+      total: number;
+      imported: number;
+      truncated: boolean;
+      companies: string[] | null;
+      warnings: string[] | null;
+      errors: string[] | null;
+    }>("/sync/fofa/sync", body),
 
   // ---- skills (文件系统) ----
   skills: () => get<{ skills: SkillItem[] }>("/skills").then((r) => arr(r.skills)),

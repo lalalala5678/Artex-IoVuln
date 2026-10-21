@@ -159,6 +159,22 @@ function appendUploads(desc: string, atts: ChatAttachment[]): string {
   return `${head}${UPLOAD_MARKER} worker 可用 Read/Bash 按路径打开：\n${bullets}\n`;
 }
 
+// CREDENTIALS_MARKER labels the optional test-credentials block merged into the task
+// description at submit time. Kept in its own input (not the editable description box) so
+// it never interferes with templates/uploads; folded in only when creating, so the
+// backend / API / agent paths stay unchanged — the credentials just ride inside description.
+const CREDENTIALS_MARKER = "【可用凭证（测试授权）】";
+
+// mergeCredentials appends the trimmed credentials as one marked block to the end of the
+// description. Empty credentials return the description untouched.
+function mergeCredentials(desc: string, creds: string): string {
+  const c = creds.trim();
+  if (!c) return desc;
+  const head = desc.replace(/\s*$/, "");
+  const sep = head ? "\n\n" : "";
+  return `${head}${sep}${CREDENTIALS_MARKER}\n${c}\n`;
+}
+
 // POLL_MS is the task-list refresh interval. Task state moves on the server (planner /
 // worker), so the list has to be pulled; 10s is plenty for status / 进度 / token 变化.
 const POLL_MS = 10_000;
@@ -3076,6 +3092,7 @@ function CreateTaskSheet({
   const [categoryID, setCategoryID] = React.useState<number | undefined>(undefined);
   const [description, setDescription] = React.useState("");
   const [goal, setGoal] = React.useState("");
+  const [credentials, setCredentials] = React.useState(""); // 可选测试凭证；提交时合并进描述，不改后端/接口/Agent 逻辑
   const [selectedTemplateID, setSelectedTemplateID] = React.useState<number | null>(null);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [companies, setCompanies] = React.useState<Company[]>([]);
@@ -3142,10 +3159,12 @@ function CreateTaskSheet({
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // 下限 10min，与后端归一一致
+      // 可选凭证合并进描述末尾后一起提交；createTask 的字段与后端逻辑保持不变。
+      const finalDescription = mergeCredentials(description.trim(), credentials);
       await api.createTask({
         name: name.trim(),
         categoryId: categoryID,
-        description: description.trim(),
+        description: finalDescription,
         goal: goal.trim(),
         llmProfileIds: llmProfileIDs.map(Number),
         sourceTaskIds: sourceTaskIDs,
@@ -3163,6 +3182,7 @@ function CreateTaskSheet({
       setCategoryID(undefined);
       setDescription("");
       setGoal("");
+      setCredentials("");
       setSelectedTemplateID(null);
       setSourceTaskIDs([]);
       setCompanyIDs([]);
@@ -3274,6 +3294,19 @@ function CreateTaskSheet({
                     : "可多选；上传后把文件的绝对路径追加到描述，供 worker 用 Read/Bash 打开"}
                 </span>
               </div>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="credentials">可用凭证（可选）</Label>
+              <Textarea
+                id="credentials"
+                className="min-h-24"
+                placeholder="若对目标有测试授权的账号密码 / API Key / Token 等，可填在此处；例如：后台 admin / Test@123"
+                value={credentials}
+                onChange={(e) => setCredentials(e.target.value)}
+              />
+              <span className="text-muted-foreground text-xs">
+                可选。提交时会作为「{CREDENTIALS_MARKER}」区块合并到描述末尾一并交给 Agent；留空则不添加。
+              </span>
             </div>
             <div className="grid gap-2">
               <Label htmlFor="goal">目标</Label>

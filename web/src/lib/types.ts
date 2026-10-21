@@ -1378,6 +1378,17 @@ export interface SSTask {
   endTime?: string;
 }
 
+// FofaRow — 一行 FOFA 搜索结果（预览用，字段子集，顺序对应后端固定 fields）。
+export interface FofaRow {
+  host: string;
+  ip: string;
+  port: string;
+  protocol: string;
+  domain: string;
+  title: string;
+  server: string;
+}
+
 // ConvTokenSummary — one conversation's token total (+ profile/date) for merging
 // chat usage into the dashboard token stats. GET /api/tokens/conversations.
 export interface ConvTokenSummary {

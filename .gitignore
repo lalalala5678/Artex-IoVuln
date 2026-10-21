@@ -56,5 +56,12 @@ Thumbs.db
 
 # bench 基准测试相关（本地产物，不提交）
 /bench/
-/Dockerfile.bench
-/Dockerfile.bench.v2
+
+# 本地运行 / 开发产物（含本地数据库、密钥、日志、缓存，绝不提交）
+/.local/
+/artex.exe
+*.log
+
+# 个人开发启动脚本（含本机绝对路径与本地开发库密码，不进仓库）
+startt.bat
+stop.bat
