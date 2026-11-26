@@ -26,6 +26,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept/jev"
 	"github.com/Autumn-27/artex/llmhttp"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
 )
@@ -844,14 +845,29 @@ func (s *Server) pgResetTool(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
-	// orchestration/platform tools (auto agent) — default-bind to "auto".
-	autoAgents, _ := json.Marshal([]string{"auto"})
+	// orchestration/platform tools：绑定恢复成全新库最终得到的默认绑定（orchestrationToolAgents），
+	// 而不是只剩 auto——否则对漏洞案例工具点一次「恢复默认」，reporter 就再也调不到它们。
 	for _, t := range append(s.orchestrationTools(), s.platformTools()...) {
 		if t.Name() != key {
 			continue
 		}
 		schema, _ := json.Marshal(t.InputSchema())
-		if err := pg.UpsertToolForce(t.Name(), t.Description(), schema, autoAgents); err != nil {
+		agents, _ := json.Marshal(orchestrationToolAgents(t.Name()))
+		if err := pg.UpsertToolForce(t.Name(), t.Description(), schema, agents); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+	// 流量 host 工具（traffic_get / traffic_search / traffic_blob）同样是内置工具，按同样方式恢复。
+	trafficAgents, _ := json.Marshal(trafficToolAgents)
+	for _, t := range traffic.SeedToolMetas() {
+		if t.Name() != key {
+			continue
+		}
+		schema, _ := json.Marshal(t.InputSchema())
+		if err := pg.UpsertToolForce(t.Name(), t.Description(), schema, trafficAgents); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
