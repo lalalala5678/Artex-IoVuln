@@ -15,10 +15,10 @@ services:
     restart: unless-stopped
 
   artex:
-    # 默认镜像是用本仓库源码在本地构建的 artex-iov:latest（步骤见 README「Docker 部署」）；
+    # 默认镜像是用本仓库源码在本地构建的 artex-iovuln:latest（步骤见 README「Docker 部署」）；
     # 镜像名与版本标签可在 .env 里用 ARTEX_IMAGE / ARTEX_TAG 覆盖。上游项目的 Docker Hub
     # 镜像跑的是上游程序，不是本仓库，不要填。
-    image: ${ARTEX_IMAGE:-artex-iov}:${ARTEX_TAG:-latest}
+    image: ${ARTEX_IMAGE:-artex-iovuln}:${ARTEX_TAG:-latest}
     depends_on:
       postgres:
         condition: service_healthy

@@ -1,9 +1,9 @@
 <div align="center">
 <img src="logo.png" width="250" height="250">
 
-# ARTEX-IoV
+# Artex-IoVuln
 
-**ARTEX-IoV — 车联网与固件漏洞挖掘控制台**。本仓库由 [RuoJi6/ARTEX](https://github.com/RuoJi6/ARTEX) v0.3.31（自主渗透测试主线）与 [buobo/ARTEX-IOT](https://github.com/buobo/ARTEX-IOT)（固件审计分支，本身基于 [ARTEX-God](https://github.com/Xiao1an/ARTEX-God) 二开）合并而成，主要面向**车联网 / 固件**测试。感谢两个上游与原作者的开源；固件审计这条线的二开思路见作者博客 [ARTEX-IOT二开介绍 – 八爪鱼的blog](http://blogbo.cn/index.php/2026/11/13/artex-iot二开介绍/)。两个上游各自的取舍见[本次合并的取舍](#本次合并的取舍)。
+**Artex-IoVuln — 车联网与固件漏洞挖掘控制台**。本仓库由 [RuoJi6/ARTEX](https://github.com/RuoJi6/ARTEX) v0.3.31（自主渗透测试主线）与 [buobo/ARTEX-IOT](https://github.com/buobo/ARTEX-IOT)（固件审计分支，本身基于 [ARTEX-God](https://github.com/Xiao1an/ARTEX-God) 二开）合并而成，主要面向**车联网 / 固件**测试。感谢两个上游与原作者的开源；固件审计这条线的二开思路见作者博客 [ARTEX-IOT二开介绍 – 八爪鱼的blog](http://blogbo.cn/index.php/2026/11/13/artex-iot二开介绍/)。两个上游各自的取舍见[本次合并的取舍](#本次合并的取舍)。
 
 重心放在 **车联网 / IoT 固件审计**：移除了面向公网资产的探测与扫描渗透，把“资产”换成“组件”——围绕固件里一个个可指认的组件（httpd、busybox、upnpd、MQTT 服务……）去做解包、逆向、漏洞验证与复现。
 
@@ -139,7 +139,7 @@ ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 
 ## Docker 部署
 
-镜像里不编译：`Dockerfile` 只装运行环境，再放进**预编译好的二进制**，位置固定是构建上下文里的 `dist/<arch>/artex`。本仓库不发布 Docker Hub 镜像，`docker-compose.yml` 默认的 `artex-iov:latest` 需要自己构建。在仓库根目录执行（Linux amd64；arm64 机器把两处 `amd64` 换成 `arm64`）：
+镜像里不编译：`Dockerfile` 只装运行环境，再放进**预编译好的二进制**，位置固定是构建上下文里的 `dist/<arch>/artex`。本仓库不发布 Docker Hub 镜像，`docker-compose.yml` 默认的 `artex-iovuln:latest` 需要自己构建。在仓库根目录执行（Linux amd64；arm64 机器把两处 `amd64` 换成 `arm64`）：
 
 ```bash
 # 1) 前端静态导出，拷进内嵌目录
@@ -148,7 +148,7 @@ mkdir -p server/webui && rm -rf server/webui/dist && cp -r web/out server/webui/
 # 2) 编译二进制到 Dockerfile 期望的位置
 CGO_ENABLED=0 GOARCH=amd64 go build -tags embedui -o dist/amd64/artex ./cmd/artex
 # 3) 构建镜像（需要 BuildKit：Docker 23+ 默认开启；Docker 20.10 在命令前加 DOCKER_BUILDKIT=1）
-docker build -t artex-iov:latest .
+docker build -t artex-iovuln:latest .
 # 4) 启动：先在 .env 里至少改掉 POSTGRES_PASSWORD
 cp .env.example .env
 docker compose up -d
@@ -157,7 +157,7 @@ docker compose up -d
 
 - 数据库是 compose 里的 `postgres:16`（数据卷 `pgdata`）；`./data` 与 `./skills` 从仓库根目录绑定挂载进容器，改 skill 不用重建镜像。
 - 端口：`8787`（前端 + API，默认对宿主机的所有地址开放）、`8788`（流量录制代理，只绑定 `127.0.0.1`）。
-- `.env`：`ARTEX_IMAGE` / `ARTEX_TAG` 默认 `artex-iov` / `latest`；`POSTGRES_*` 给数据库；`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY`、`ARTEX_LLM_*`、`ARTEX_HTTP_USER_AGENT` 会传进容器，留空则到 UI 里配。
+- `.env`：`ARTEX_IMAGE` / `ARTEX_TAG` 默认 `artex-iovuln` / `latest`；`POSTGRES_*` 给数据库；`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY`、`ARTEX_LLM_*`、`ARTEX_HTTP_USER_AGENT` 会传进容器，留空则到 UI 里配。
 - 忘记登录密码：`./reset-password.sh -m docker`（在 postgres 容器里执行重置）。
 - **镜像里有**：常用工具（ripgrep / curl / vim / nmap …）、Node 24、Playwright MCP + Chromium、录屏依赖（`Xvfb`、`tmux`、`xterm`、`ffmpeg`、`x11-utils`）、固件解包（`binwalk`、`unsquashfs`）、二进制检视（`binutils` 的 `strings` / `readelf` / `objdump`，以及 `file`）、`procps`，以及 REA 6.9.0（见 [REA 逆向工具](#rea-逆向工具)）。
 - **镜像里没有**：`google-chrome`——PoC 复现录屏的 `terminal` 模式可用，`chrome` 模式会报「缺少依赖 google-chrome，无法录制」。反编译引擎（Ghidra / IDA 等）同样要自己装。
@@ -415,7 +415,7 @@ RuoJi6 在 v0.3.19 – v0.3.27 之间还有一批能力没有写进上游变更�
 
 ## 系统技术架构
 
-ARTEX-IoV 是一套 **LLM 多 agent 驱动的车联网 / 固件漏洞挖掘系统**：Go 单体后端（内嵌 Next.js 前端）+ PostgreSQL，agent 能力由 [`norma`](https://github.com/Autumn-27/norma) SDK 提供（`agentcore` / `tool` / `permission` / `harness` / `memory` / `transcript`）。核心是**双图架构**，以及围绕它的自主性机制：**worker 间过程级信息交换**、**planner 多轮共享 todolist 稳定攻击链路**，再加上 RuoJi6 带来的**编排层**（planner 心跳、可热更新的 Worker 池、任务级 LLM 配置链等）。
+Artex-IoVuln 是一套 **LLM 多 agent 驱动的车联网 / 固件漏洞挖掘系统**：Go 单体后端（内嵌 Next.js 前端）+ PostgreSQL，agent 能力由 [`norma`](https://github.com/Autumn-27/norma) SDK 提供（`agentcore` / `tool` / `permission` / `harness` / `memory` / `transcript`）。核心是**双图架构**，以及围绕它的自主性机制：**worker 间过程级信息交换**、**planner 多轮共享 todolist 稳定攻击链路**，再加上 RuoJi6 带来的**编排层**（planner 心跳、可热更新的 Worker 池、任务级 LLM 配置链等）。
 
 ### 总体分层
 
@@ -585,7 +585,7 @@ flowchart TB
   R3["第 3 轮（②产出 fact）　派意图③"] --> T3
 ```
 
-于是攻击链在“事件驱动 + 无状态会话”的环境下依然**稳定推进、不重复、不错序**——这是 ARTEX-IoV 能自主走完多步利用链的关键。
+于是攻击链在“事件驱动 + 无状态会话”的环境下依然**稳定推进、不重复、不错序**——这是 Artex-IoVuln 能自主走完多步利用链的关键。
 
 ### 编排层：RuoJi6 带来的调度能力
 
@@ -624,7 +624,7 @@ flowchart TB
 
 > ⚠️ **重要提示**：开源协议本身不限制软件的使用用途。以下的「使用限制」与「免责声明」是作者对使用者的额外约定与郑重声明，请务必遵守。
 
-**ARTEX-IoV 仅供个人学习、代码研究与本地技术验证使用，不得用于对任何线上系统或网站发起实际测试。**
+**Artex-IoVuln 仅供个人学习、代码研究与本地技术验证使用，不得用于对任何线上系统或网站发起实际测试。**
 
 ### 允许使用范围
 

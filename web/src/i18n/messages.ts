@@ -33,7 +33,7 @@ export const messages = {
   "common.previous": ["上一页", "Previous page"],
   "common.next": ["下一页", "Next page"],
   "common.version": ["版本", "Version"],
-  "meta.title": ["ARTEX-IoV — 车联网与固件漏洞挖掘控制台", "ARTEX-IoV — IoV and Firmware Vulnerability Mining Console"],
+  "meta.title": ["Artex-IoVuln — 车联网与固件漏洞挖掘控制台", "Artex-IoVuln — IoV and Firmware Vulnerability Mining Console"],
   "meta.description": [
     "LLM 驱动的自主渗透与固件漏洞挖掘系统控制台",
     "An LLM-powered autonomous pentesting and firmware vulnerability mining console",

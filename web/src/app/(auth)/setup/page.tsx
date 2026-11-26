@@ -75,7 +75,7 @@ export default function SetupPage() {
           <div className="relative rounded-3xl bg-white p-3 shadow-xl">
             {/* 新 logo 自带白底，不能再用 brightness-0 invert（那会把整块变成纯白） */}
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={APP_CONFIG.logo} alt="ARTEX-IoV" width={160} height={160} className="block" />
+            <img src={APP_CONFIG.logo} alt="Artex-IoVuln" width={160} height={160} className="block" />
           </div>
         </div>
       </div>

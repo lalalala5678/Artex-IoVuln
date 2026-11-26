@@ -1,6 +1,6 @@
 [
   "/firmware/，并自动登记为测试范围）",
-  "ARTEX-IoV — 车联网与固件漏洞挖掘控制台",
+  "Artex-IoVuln — 车联网与固件漏洞挖掘控制台",
   "Agent 登记",
   "Agent 识别",
   "DSL 查询，如 component_name=lighttpd AND port==80",

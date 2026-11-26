@@ -9,7 +9,7 @@
 #   cd web && npm ci && npm run build:static && cd ..
 #   mkdir -p server/webui && rm -rf server/webui/dist && cp -r web/out server/webui/dist
 #   CGO_ENABLED=0 GOARCH=amd64 go build -tags embedui -o dist/amd64/artex ./cmd/artex
-#   docker build -t artex-iov:latest .
+#   docker build -t artex-iovuln:latest .
 # arm64 机器把上面两处 amd64 换成 arm64；完整步骤见 README「Docker 部署」。
 FROM python:3.12-slim-bookworm
 ARG TARGETARCH

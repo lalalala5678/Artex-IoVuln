@@ -6,7 +6,7 @@
 
 ## [0.3.17] - 2026-11-26
 
-本版本是 **ARTEX-IoV** 的第一个版本：把 [RuoJi6/ARTEX](https://github.com/RuoJi6/ARTEX) v0.3.31（自主渗透测试主线）合并进 ARTEX-IOT（固件审计分支），版本号沿用 ARTEX-IOT 的编号。合并以 ARTEX-IOT 的固件审计与组件模型为底，带入 RuoJi6 的编排与平台能力；相对两个上游的取舍见 README「本次合并的取舍」。
+本版本是 **Artex-IoVuln** 的第一个版本：把 [RuoJi6/ARTEX](https://github.com/RuoJi6/ARTEX) v0.3.31（自主渗透测试主线）合并进 ARTEX-IOT（固件审计分支），版本号沿用 ARTEX-IOT 的编号。合并以 ARTEX-IOT 的固件审计与组件模型为底，带入 RuoJi6 的编排与平台能力；相对两个上游的取舍见 README「本次合并的取舍」。
 
 > 升级注意：内置更新源仍指向 ARTEX-IOT 的仓库，一键更新会把程序覆盖成 ARTEX-IOT 的发行版，更新源确定前请用源码编译升级。拿本版本去连 RuoJi6/ARTEX 或 ARTEX-IOT 的旧库时，首次启动会自动迁移：RuoJi6 库的 `assets` 表原地改名为 `components`，删除网络资产专用列并清掉没有组件语义的行；两个上游的内置 Agent 提示词、内置工具定义和默认工具绑定一次性对齐到本版本默认值（提示词旧版本保留在版本历史里）；内置的 `auditor`（ARTEX-IOT）与 `asset_mapper`（RuoJi6）被移除。迁移会删除数据且不可回退，动手前务必备份，细节见 README「从 RuoJi6/ARTEX 或 ARTEX-IOT 升级到本版本」。
 
@@ -36,7 +36,7 @@
 - **组件梳理**：取代 RuoJi6 的「资产拓扑梳理」。在任务详情的覆盖度图上发起，由内置的 `component_mapper` Agent 基于本任务（及直接来源任务）的真实组件数据，整理组件暴露面与启动 / 依赖关系；不探测目标、不修改组件库，结果是一场对话的回复，在对话页阅读。
 - **共享全局组件**：任务级开关，默认关闭——任务只看到自己和直接来源任务的组件，以及被自己的探索图节点（事实、意图、漏洞、流量绑定）锚定的组件；打开后可见整个组件库，任务列出的企业与 planner 的组件计数也照此口径。
 - **REA 逆向工具**：预置名为 `REA` 的 stdio MCP 服务端（命令 `rea mcp`，本机有 `rea` 才启用）和 skill `rea-reverse`，提供不运行样本的静态逆向——加固、ELF / PE 结构、导入 / 导出、Go / Rust / .NET / IL2CPP 元数据、固件容器清点与差异比对；配置 Ghidra / IDA / Kuna / Hopper 引擎后可反编译。
-- **Docker 部署**：保留 RuoJi6 的 Dockerfile 与 compose，Node 升到 24.x，镜像加入录屏依赖（`xvfb` / `tmux` / `xterm` / `ffmpeg` / `x11-utils`）、固件解包（`binwalk` / `squashfs-tools`）、二进制检视（`binutils` / `file`）、`procps` 与 REA 6.9.0；compose 默认改用本地构建的 `artex-iov:latest`。
+- **Docker 部署**：保留 RuoJi6 的 Dockerfile 与 compose，Node 升到 24.x，镜像加入录屏依赖（`xvfb` / `tmux` / `xterm` / `ffmpeg` / `x11-utils`）、固件解包（`binwalk` / `squashfs-tools`）、二进制检视（`binutils` / `file`）、`procps` 与 REA 6.9.0；compose 默认改用本地构建的 `artex-iovuln:latest`。
 
 ### 变更
 
@@ -44,7 +44,7 @@
 - **任务情报与凭据处理**（挂到组件）：凭据流量绑定在能从凭据内容或证据里推导出 URL 时按主机收窄；推导不出主机时不再放弃核对，改为按凭据原文在不限主机的已抓取流量中检索。
 - **任务详情「流量」页签按靶机 IP 筛选**：`GET /api/traffic?task_id=…` 与 `GET /api/traffic/hosts?task_id=…` 改为按任务范围里目标设备（`device`）的 IP 过滤，含直接来源任务。
 - **发布流水线**：采用 RuoJi6 的 Release 工作流——五平台构建并附 ZIP 与 `SHA256SUMS`、原生 amd64 / arm64 镜像构建与启动冒烟测试、Docker Hub 推送、GitHub Release；去掉其中的演示站部署。
-- **产品名与版本**：名称定为 ARTEX-IoV，版本号从 0.3.17 起；二进制名 `artex` 与 Go module 路径不变。
+- **产品名与版本**：名称定为 Artex-IoVuln，版本号从 0.3.17 起；二进制名 `artex` 与 Go module 路径不变。
 
 ### 删除的功能
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# ARTEX-IoV 守护启动脚本（Linux / macOS）
+# Artex-IoVuln 守护启动脚本（Linux / macOS）
 #
 # 用法：
 #   ./start.sh                       前台运行（Ctrl-C 停止）
