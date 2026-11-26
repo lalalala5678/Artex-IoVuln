@@ -1507,7 +1507,7 @@ func (r *retestRecorder) startTerminal() error {
 
 	args := []string{"-display", r.display,
 		"-geometry", fmt.Sprintf("%dx%d+0+0", recCols, recRows),
-		"-title", "ARTEX retest terminal",
+		"-title", "Artex-IoVuln retest terminal",
 		"-fa", "DejaVu Sans Mono", "-fs", "12",
 		"-bg", "#0b1020", "-fg", "#c8d6e5",
 		"-e", "tmux", "attach", "-t", r.session}

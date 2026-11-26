@@ -169,11 +169,11 @@ func checkRestoreTables(current, tables []BackupTable) error {
 		seen[table.Name] = true
 		columns, ok := known[table.Name]
 		if !ok {
-			return fmt.Errorf("备份包含当前版本不存在的表 %s（备份可能来自更新的 ARTEX 版本）", table.Name)
+			return fmt.Errorf("备份包含当前版本不存在的表 %s（备份可能来自更新的 Artex-IoVuln 版本）", table.Name)
 		}
 		for _, column := range table.Columns {
 			if !columns[column] {
-				return fmt.Errorf("备份表 %s 含当前版本不存在的列 %s（备份可能来自更新的 ARTEX 版本）", table.Name, column)
+				return fmt.Errorf("备份表 %s 含当前版本不存在的列 %s（备份可能来自更新的 Artex-IoVuln 版本）", table.Name, column)
 			}
 		}
 	}

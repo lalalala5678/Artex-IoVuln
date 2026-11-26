@@ -33,7 +33,10 @@ export const messages = {
   "common.previous": ["上一页", "Previous page"],
   "common.next": ["下一页", "Next page"],
   "common.version": ["版本", "Version"],
-  "meta.title": ["Artex-IoVuln — 车联网与固件漏洞挖掘控制台", "Artex-IoVuln — IoV and Firmware Vulnerability Mining Console"],
+  "meta.title": [
+    "Artex-IoVuln — 车联网与固件漏洞挖掘控制台",
+    "Artex-IoVuln — IoV and Firmware Vulnerability Mining Console",
+  ],
   "meta.description": [
     "LLM 驱动的自主渗透与固件漏洞挖掘系统控制台",
     "An LLM-powered autonomous pentesting and firmware vulnerability mining console",
@@ -88,8 +91,8 @@ export const messages = {
   "auth.checking": ["正在检查登录状态…", "Checking sign-in status…"],
   "auth.login": ["登录", "Sign in"],
   "auth.welcome": [
-    "欢迎回来，请输入密码以继续使用 ARTEX",
-    "Welcome back. Enter your password to continue using ARTEX.",
+    "欢迎回来，请输入密码以继续使用 Artex-IoVuln",
+    "Welcome back. Enter your password to continue using Artex-IoVuln.",
   ],
   "auth.username": ["用户名", "Username"],
   "auth.password": ["密码", "Password"],
@@ -107,8 +110,8 @@ export const messages = {
     "The backend or database is temporarily unavailable. Setup is disabled to protect any existing password. Restore the service and try again.",
   ],
   "auth.setupWelcome": [
-    "首次使用 ARTEX，请为账户设置一个登录密码（至少 8 位）",
-    "Welcome to ARTEX. Set a sign-in password with at least 8 characters.",
+    "首次使用 Artex-IoVuln，请为账户设置一个登录密码（至少 8 位）",
+    "Welcome to Artex-IoVuln. Set a sign-in password with at least 8 characters.",
   ],
   "auth.minPlaceholder": ["至少 8 位", "At least 8 characters"],
   "auth.confirmPassword": ["确认密码", "Confirm password"],
