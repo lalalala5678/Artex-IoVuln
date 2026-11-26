@@ -8,7 +8,7 @@
 
 本版本是 **ARTEX-IoV** 的第一个版本：把 [RuoJi6/ARTEX](https://github.com/RuoJi6/ARTEX) v0.3.31（自主渗透测试主线）合并进 ARTEX-IOT（固件审计分支），版本号沿用 ARTEX-IOT 的编号。合并以 ARTEX-IOT 的固件审计与组件模型为底，带入 RuoJi6 的编排与平台能力；相对两个上游的取舍见 README「本次合并的取舍」。
 
-> 升级注意：内置更新源仍指向 ARTEX-IOT 的仓库，一键更新会把程序覆盖成 ARTEX-IOT 的发行版，更新源确定前请用源码编译升级。另外，拿本版本去连 RuoJi6/ARTEX 的数据库时，启动迁移会把 `assets` 表原地改名为 `components`，删除网络资产专用列并清掉没有组件语义的行，动手前务必备份。
+> 升级注意：内置更新源仍指向 ARTEX-IOT 的仓库，一键更新会把程序覆盖成 ARTEX-IOT 的发行版，更新源确定前请用源码编译升级。拿本版本去连 RuoJi6/ARTEX 或 ARTEX-IOT 的旧库时，首次启动会自动迁移：RuoJi6 库的 `assets` 表原地改名为 `components`，删除网络资产专用列并清掉没有组件语义的行；两个上游的内置 Agent 提示词、内置工具定义和默认工具绑定一次性对齐到本版本默认值（提示词旧版本保留在版本历史里）；内置的 `auditor`（ARTEX-IOT）与 `asset_mapper`（RuoJi6）被移除。迁移会删除数据且不可回退，动手前务必备份，细节见 README「从 RuoJi6/ARTEX 或 ARTEX-IOT 升级到本版本」。
 
 ### 新增的功能
 
@@ -34,14 +34,14 @@
 本次合并新增：
 
 - **组件梳理**：取代 RuoJi6 的「资产拓扑梳理」。在任务详情的覆盖度图上发起，由内置的 `component_mapper` Agent 基于本任务（及直接来源任务）的真实组件数据，整理组件暴露面与启动 / 依赖关系；不探测目标、不修改组件库，结果是一场对话的回复，在对话页阅读。
-- **共享全局组件**：任务级开关，默认关闭——任务只看到自己和直接来源任务的组件；打开后可见整个组件库，任务列出的企业与 planner 的组件计数也照此口径。
+- **共享全局组件**：任务级开关，默认关闭——任务只看到自己和直接来源任务的组件，以及被自己的探索图节点（事实、意图、漏洞、流量绑定）锚定的组件；打开后可见整个组件库，任务列出的企业与 planner 的组件计数也照此口径。
 - **REA 逆向工具**：预置名为 `REA` 的 stdio MCP 服务端（命令 `rea mcp`，本机有 `rea` 才启用）和 skill `rea-reverse`，提供不运行样本的静态逆向——加固、ELF / PE 结构、导入 / 导出、Go / Rust / .NET / IL2CPP 元数据、固件容器清点与差异比对；配置 Ghidra / IDA / Kuna / Hopper 引擎后可反编译。
 - **Docker 部署**：保留 RuoJi6 的 Dockerfile 与 compose，Node 升到 24.x，镜像加入录屏依赖（`xvfb` / `tmux` / `xterm` / `ffmpeg` / `x11-utils`）、固件解包（`binwalk` / `squashfs-tools`）、二进制检视（`binutils` / `file`）、`procps` 与 REA 6.9.0；compose 默认改用本地构建的 `artex-iov:latest`。
 
 ### 变更
 
 - **组件模型贯穿全仓库**（ARTEX-IOT 的改动，这次也落到 RuoJi6 的功能上）：网络资产模块由组件模块取代——`assets` 表 / `AssetStore` / `list_assets` / `insert_assets` 换成 `components` 表 / `ComponentStore` / `list_components` / `insert_components`，`FindingComponent` 与 `component_ids` 取代原来的资产关联。RuoJi6 的漏洞案例、任务情报和任务级共享开关相应改挂组件：案例载荷里的 `assets` → `components`、`asset_count` → `component_count`；任务情报 `asset_ids` → `component_ids`，`GET /api/assets/{id}/intelligence…` → `GET /api/components/{id}/intelligence…`；API 客户端 scope `"assets"` → `"components"`。
-- **任务情报与凭据处理**：凭据不再由资产推导主机范围，流量绑定不做主机收窄。
+- **任务情报与凭据处理**（挂到组件）：凭据流量绑定在能从凭据内容或证据里推导出 URL 时按主机收窄；推导不出主机时不再放弃核对，改为按凭据原文在不限主机的已抓取流量中检索。
 - **任务详情「流量」页签按靶机 IP 筛选**：`GET /api/traffic?task_id=…` 与 `GET /api/traffic/hosts?task_id=…` 改为按任务范围里目标设备（`device`）的 IP 过滤，含直接来源任务。
 - **发布流水线**：采用 RuoJi6 的 Release 工作流——五平台构建并附 ZIP 与 `SHA256SUMS`、原生 amd64 / arm64 镜像构建与启动冒烟测试、Docker Hub 推送、GitHub Release；去掉其中的演示站部署。
 - **产品名与版本**：名称定为 ARTEX-IoV，版本号从 0.3.17 起；二进制名 `artex` 与 Go module 路径不变。
@@ -57,6 +57,16 @@
 
 - **命令拦截漏拦**（上游 v0.3.30）：除匹配原始工具输入 JSON 外，也匹配解码后的嵌套字符串值，修复换行、制表符和转义引号导致危险命令漏拦的问题；保留原始 JSON 规则及非 JSON 输入的兼容行为。
 - **流量代理在上游 SOCKS5 握手失败时空指针 panic**（上游 v0.3.30）：`go-mitmproxy` 由 v1.9.2 升级到 v1.9.5，失败时返回 502 并正常触发代理失败回调。
+
+合并过程中发现并修掉的问题：
+
+- **登记组件时带 `technologies` 必然失败**（ARTEX-IOT 原有缺陷）：`technologies` 被写成 JSON 数组而不是 PostgreSQL 数组字面量，报 `malformed array literal`；现在按数组字面量写入，并转义引号与反斜杠。
+- **重复登记未关联任务的组件报错**（ARTEX-IOT 原有缺陷）：冲突更新分支把 `task_ids` 合并成 NULL，违反非空约束；现在合并为空数组。
+- **组件 DSL 里的 OR 表达式绕过类型 / 状态筛选**：计数查询没有给 DSL 条件整体加括号，`a OR b` 之后的类型、状态和任务范围过滤只作用于 `b`；计数与分页现在共用同一套条件。
+- **老库残留列阻止导入归档**：RuoJi6 的 `components.extra` / `open_ports` 与 ARTEX-IOT 的 `findings.audit_result` 在老库里是 NOT NULL，按归档的 JSON 行恢复时缺键即失败；迁移时去掉这三列的 NOT NULL 约束，数据保留。
+- **RuoJi6 旧归档恢复后丢失共享开关**：归档快照里的键是 `share_global_assets`，恢复时按同一个开关处理。
+- **全新 clone 按文档从源码编译内嵌版失败**（两个上游都有）：`install.sh`、`update.sh` 与 README 的编译步骤直接把前端产物拷到 `server/webui/dist`，而全新 clone 里没有 `server/webui/` 目录；现在先创建目录再拷贝。
+- **工具页「恢复默认」把编排类工具的绑定重置成只剩 `auto`**（RuoJi6 上游问题）：对漏洞案例工具点一次恢复默认，reporter 就调不到它们；流量工具（`traffic_get` 等）则直接 404。现在每个内置工具都恢复成全新库最终得到的默认绑定。
 
 ## [0.3.16] - 2026-11-13
 

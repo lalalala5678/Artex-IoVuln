@@ -110,7 +110,7 @@ cp config.example.json config.json   # 填好 database 连接
 # 1) 前端静态导出
 cd web && npm ci && npm run build:static && cd ..
 # 2) 拷进内嵌目录（先删旧的，否则 dist 已存在时会嵌套成 dist/out）
-rm -rf server/webui/dist && cp -r web/out server/webui/dist
+mkdir -p server/webui && rm -rf server/webui/dist && cp -r web/out server/webui/dist
 # 3) 编译（-tags embedui 才内嵌前端）
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ./start.sh
@@ -142,7 +142,7 @@ ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 ```bash
 # 1) 前端静态导出，拷进内嵌目录
 cd web && npm ci && npm run build:static && cd ..
-rm -rf server/webui/dist && cp -r web/out server/webui/dist
+mkdir -p server/webui && rm -rf server/webui/dist && cp -r web/out server/webui/dist
 # 2) 编译二进制到 Dockerfile 期望的位置
 CGO_ENABLED=0 GOARCH=amd64 go build -tags embedui -o dist/amd64/artex ./cmd/artex
 # 3) 构建镜像（需要 BuildKit：Docker 23+ 默认开启；Docker 20.10 在命令前加 DOCKER_BUILDKIT=1）
@@ -169,6 +169,21 @@ docker compose up -d
 > 升级只换程序、不动数据：`./data`（jwt.key / SQLite 等）、`./skills` 与你的 PostgreSQL 都会保留。**数据库迁移无需手动执行**——`artex` 每次启动会幂等重跑 `schema.sql`（含 `ADD COLUMN` / `CREATE INDEX IF NOT EXISTS`），即“重启即迁移”。升级前仍建议先备份 `./data` 与数据库。
 >
 > 有一处例外：拿本版本去连 RuoJi6/ARTEX 的旧库时，启动迁移会把 `assets` 表原地改名为 `components`，删除网络资产专用列，并清掉没有组件语义的行（域名 / IP / 子域 / APP / 端点）。动手前务必备份数据库。
+
+### 从 RuoJi6/ARTEX 或 ARTEX-IOT 升级到本版本
+
+两个上游的数据库都可以直接用本版本打开，迁移在启动时自动完成（重启即迁移）：
+
+1. **先备份**：`pg_dump` 整库，并留存 `./data` 与 `./skills`。迁移会删除一部分旧数据且不可回退（见下表）。
+2. 用本版本的 `artex` 与 `skills/` 替换旧程序，按上面任一方式启动；首次启动会多花几秒做一次性迁移。
+3. 启动后到「Agent」页看一眼：内置 Agent 的提示词、内置工具的说明与参数、内置 Agent 的默认工具绑定已经一次性对齐到本版本的默认值；提示词的旧版本保留在版本历史里，可随时切回。你自己建的 Agent、自定义工具不受影响。
+
+| 数据库来自 | 首次启动发生的变化 |
+|---|---|
+| RuoJi6/ARTEX | `assets` 表原地改名为 `components`，网络资产专用列被删除，没有组件语义的行（域名 / IP / 子域 / APP / 端点 / 服务）被清空；`task_asset_links` 改名为 `task_component_links`；任务的 `share_global_assets` 改名为 `share_global_components`，开关状态保留；漏洞与任务情报上原来的资产关联被清空（资产已不存在）；内置的「资产梳理」Agent（`asset_mapper`）由「组件梳理」（`component_mapper`）接替。 |
+| ARTEX-IOT | 新建 RuoJi6 的表（漏洞案例、任务情报、计划任务、MCP 访问令牌等）；内置的「漏洞审计」Agent（`auditor`）及其工具被移除，重复漏洞改由漏洞案例归并；此前已合并出的漏洞保留为普通漏洞。 |
+| 两者 | 内置 Agent 的提示词、内置工具的说明与参数、内置 Agent 的默认工具绑定对齐到本版本默认值（一次性）。 |
+| 保留不动 | 上游留下的旧列（如 `findings.audit_result`、`components.extra`）只放宽约束、不删除数据；RuoJi6 库里已有的 ScopeSentry MCP 条目保持原状（ScopeSentry 资产同步功能已移除）。 |
 
 ### 内置更新源（目前仍是 ARTEX-IOT 的）
 
@@ -222,7 +237,7 @@ cp -r <解压目录>/skills ./ && cp <解压目录>/artex ./
 ```bash
 git pull
 cd web && npm ci && npm run build:static && cd ..
-rm -rf server/webui/dist && cp -r web/out server/webui/dist
+mkdir -p server/webui && rm -rf server/webui/dist && cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 # 重启 ./start.sh
 ```
@@ -356,7 +371,7 @@ RuoJi6 在 v0.3.19 – v0.3.27 之间还有一批能力没有写进上游变更�
 - **网络资产模块被组件模块全面取代**：`assets` 表、`AssetStore`、`list_assets` / `insert_assets`、资产页面、资产拦截规则（全局黑名单与任务级 allow / block）、ScopeSentry 资产同步、资产归属补全（`enrich`）都不再保留；凡是“资产”的地方都是组件（`components` 表、`ComponentStore`、`list_components` / `insert_components`、`FindingComponent`、`component_ids`）。
 - **ARTEX-IOT 的「判重审计 Agent」移除**，去重改用 RuoJi6 的**漏洞案例**（归并）。
 - **「资产拓扑梳理」改成「组件梳理」**：任务详情覆盖度图上的按钮，由内置的 `component_mapper` Agent 基于本任务（及直接来源任务）的真实组件数据整理组件暴露面与启动 / 依赖关系；结果是一场对话的回复，到对话页阅读，不回写覆盖图。
-- **任务级共享开关是「共享全局组件」**：默认关闭，任务只看到自己和直接来源任务的组件；打开后可见整个组件库，任务列出的企业与 planner 的组件计数也照此口径。
+- **任务级共享开关是「共享全局组件」**：默认关闭，任务只看到自己和直接来源任务的组件，以及被自己的探索图节点（事实、意图、漏洞、流量绑定）锚定的组件；打开后可见整个组件库，任务列出的企业与 planner 的组件计数也照此口径。
 - **任务情报挂到组件**：情报条目关联 `component_ids`，按组件查看情报、凭据与凭据流量。
 - **任务详情的「流量」页签按靶机 IP 筛选**：`task_id` 过滤改为取任务范围里目标设备（`device`）的 IP，含直接来源任务。
 - **ARTEX-IOT 删掉的 RuoJi6 测试没有移植回来**；合并后的测试以组件模型为准。
