@@ -443,6 +443,13 @@ var builtinSkillVisibility = map[string][]string{
 	// REA 静态逆向（二进制/固件容器加固与结构分析；工具由 rea-reverse skill 经 mcps: REA 门控）：
 	// 默认绑给执行类 agent，与上面的 IoT skill 一致。
 	"rea-reverse": {"auto", "pentest", "worker"},
+	// 固件解包是固件审计的第一步，同样默认可见（此前默认不可见，worker 不知道有这个 skill）。
+	"firmware-extract": {"auto", "pentest", "worker"},
+	// 实车测试：CAN/UDS 诊断、车机（Android/ADB/APK）、车联网 APP 与 TSP 接口、近场入口。
+	"vehicle-can-uds":   {"auto", "pentest", "worker"},
+	"ivi-android":       {"auto", "pentest", "worker"},
+	"tsp-app-api":       {"auto", "pentest", "worker"},
+	"keyless-nearfield": {"auto", "pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
