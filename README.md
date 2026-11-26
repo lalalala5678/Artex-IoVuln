@@ -182,7 +182,7 @@ docker compose up -d
 
 | 数据库来自 | 首次启动发生的变化 |
 |---|---|
-| RuoJi6/ARTEX | `assets` 表原地改名为 `components`，网络资产专用列被删除，没有组件语义的行（域名 / IP / 子域 / APP / 端点 / 服务）被清空；`task_asset_links` 改名为 `task_component_links`；任务的 `share_global_assets` 改名为 `share_global_components`，开关状态保留；漏洞与任务情报上原来的资产关联被清空（资产已不存在）；内置的「资产梳理」Agent（`asset_mapper`）由「组件梳理」（`component_mapper`）接替。 |
+| RuoJi6/ARTEX | `assets` 表原地改名为 `components`，网络资产专用列被删除，没有组件语义的行（域名 / IP / 子域 / APP / 端点 / 服务）被删除；**指向这些行的锚点（`exploration_anchors`）和任务关联（`task_asset_links`）随之级联删除**——事实 / 意图 / 漏洞节点本身保留，只是不再挂在资产上，漏洞与任务情报里指向这些行的关联也一并移除；`task_asset_links` 改名为 `task_component_links`；任务的 `share_global_assets` 改名为 `share_global_components`，开关状态保留；资产合集（`asset_collections` / `asset_collection_members`）与资产拦截规则表（全局 `asset_intercept_rules`、任务级 `task_intercept_rules`）被删除；内置的「资产梳理」Agent（`asset_mapper`）由「组件梳理」（`component_mapper`）接替。 |
 | ARTEX-IOT | 新建 RuoJi6 的表（漏洞案例、任务情报、计划任务、MCP 访问令牌等）；内置的「漏洞审计」Agent（`auditor`）及其工具被移除，重复漏洞改由漏洞案例归并；此前已合并出的漏洞保留为普通漏洞。 |
 | 两者 | 内置 Agent 的提示词一律对齐到本版本默认值；内置工具的说明与参数、默认工具绑定只对仍是上游出厂默认值的行对齐（一次性），升级前改过的保持不变并在启动日志里列出。“出厂默认值”取自 RuoJi6/ARTEX v0.3.31 与 ARTEX-IOT（`e8b6254`）各自首次建库的结果；更早版本的库里与之不同的工具行同样按“改过”保留。 |
 | 保留不动 | 上游留下的旧列（如 `findings.audit_result`、`components.extra`）只放宽约束、不删除数据；RuoJi6 库里已有的 ScopeSentry MCP 条目保持原状（ScopeSentry 资产同步功能已移除）。 |

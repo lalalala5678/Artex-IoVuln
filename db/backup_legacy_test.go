@@ -53,6 +53,95 @@ func scratchDatabase(t *testing.T, prefix string) *DB {
 	return d
 }
 
+// legacyServiceNameDatabase creates a database whose components table still has the layout of an
+// ARTEX-IOT release before service_name was renamed to component_name: two components, one with
+// a name and one without, and none of the other tables. The returned database was opened by this
+// release, i.e. schema.sql has run on it once.
+func legacyServiceNameDatabase(t *testing.T) *DB {
+	t.Helper()
+	u, err := url.Parse(testDSN(t))
+	if err != nil {
+		t.Skipf("unparseable DSN: %v", err)
+	}
+	name := fmt.Sprintf("artex_legacy_service_name_%d", time.Now().UnixNano())
+	u.Path = "/" + name
+	admin := *u
+	admin.Path = "/postgres"
+	t.Cleanup(func() {
+		conn, err := sql.Open("pgx", admin.String())
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = conn.Exec(`DROP DATABASE IF EXISTS "` + name + `" WITH (FORCE)`)
+	})
+	ctx := context.Background()
+	create, err := sql.Open("pgx", admin.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create.ExecContext(ctx, `CREATE DATABASE "`+name+`"`); err != nil {
+		t.Fatal(err)
+	}
+	_ = create.Close()
+	legacy, err := sql.Open("pgx", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	if _, err := legacy.ExecContext(ctx, `CREATE TABLE components(
+	id BIGSERIAL PRIMARY KEY,
+	type TEXT NOT NULL DEFAULT 'other',
+	company_id BIGINT,
+	task_ids BIGINT[] NOT NULL DEFAULT '{}',
+	port INTEGER,
+	open_ports JSONB[] NOT NULL DEFAULT '{}',
+	service_name TEXT NOT NULL,
+	technologies TEXT[] NOT NULL DEFAULT '{}',
+	extra JSONB NOT NULL DEFAULT '{}',
+	created_at timestamptz NOT NULL DEFAULT now(),
+	last_seen timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now())`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.ExecContext(ctx, `INSERT INTO components(type, service_name) VALUES ('web', 'lighttpd'), ('other', '')`); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(u.String())
+	if err != nil {
+		t.Fatalf("open the legacy database: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	return d
+}
+
+// The rename of service_name to component_name must happen before the column is added: added
+// first, the rename never applies, every component name is empty and the rows are deleted as
+// having no component meaning.
+func TestSchemaRenamesServiceNameBeforeAddingTheColumn(t *testing.T) {
+	d := legacyServiceNameDatabase(t)
+	var names []string
+	rows, err := d.Query(`SELECT component_name FROM components ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	_ = rows.Close()
+	if len(names) != 1 || names[0] != "lighttpd" {
+		t.Fatalf("components after the migration: %q, want the named one only", names)
+	}
+	var columns int
+	if err := d.QueryRow(`SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='components' AND column_name IN ('service_name','component_name')`).Scan(&columns); err != nil || columns != 1 {
+		t.Fatalf("service_name must be renamed, not kept beside component_name: %d columns, %v", columns, err)
+	}
+}
+
 // RuoJi6/ARTEX 与 ARTEX-IOT 导出的一键备份要能恢复到本版本：备份里多出的资产表与审计列按迁移
 // 规则处理（跳过、改名或从每行里剔除），而不是被当成“更新的版本”整体拒绝；真正未知的表和列仍然拒绝。
 func TestRestoreTablesAdaptsLegacyBackupLayout(t *testing.T) {

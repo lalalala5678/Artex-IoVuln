@@ -27,6 +27,7 @@ import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } f
 import { Progress } from "@/components/ui/progress";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
+import { componentTypeLabel } from "@/lib/task-components";
 import type {
   Activity,
   Agent,
@@ -69,13 +70,18 @@ function fmtTokens(n: number): string {
   return String(n);
 }
 
-const ASSET_COLORS: Record<string, string> = {
-  root_domain: "bg-blue-500",
-  ip: "bg-indigo-400",
-  subdomain: "bg-violet-500",
-  app: "bg-orange-400",
-  service: "bg-cyan-500",
-  endpoint: "bg-emerald-500",
+// One colour per component type of the library (see COMPONENT_TYPE_LABELS in lib/task-components).
+const COMPONENT_COLORS: Record<string, string> = {
+  web: "bg-blue-500",
+  mqtt: "bg-violet-500",
+  ros: "bg-emerald-500",
+  ssh: "bg-indigo-400",
+  telnet: "bg-cyan-500",
+  upnp: "bg-amber-500",
+  onvif: "bg-orange-400",
+  rtsp: "bg-rose-500",
+  ftp: "bg-teal-500",
+  other: "bg-slate-400",
 };
 
 function statusColor(code: number): string {
@@ -168,14 +174,6 @@ export default function DashboardPage() {
     output: { label: translate("overview.output"), color: "hsl(263 70% 60%)" },
     cacheRead: { label: translate("overview.cacheRead"), color: "hsl(160 60% 45%)" },
   } satisfies ChartConfig;
-  const ASSET_TYPE_LABELS: Record<string, string> = {
-    root_domain: translate("overview.asset.root_domain"),
-    ip: "IP",
-    subdomain: translate("overview.asset.subdomain"),
-    app: translate("overview.asset.app"),
-    service: translate("overview.asset.service"),
-    endpoint: translate("overview.asset.endpoint"),
-  };
   // data state
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [findings, setFindings] = React.useState<Finding[]>([]);
@@ -362,7 +360,7 @@ export default function DashboardPage() {
     [componentCounts],
   );
 
-  // asset type breakdown
+  // component type breakdown
   const componentByType = React.useMemo(() => {
     return Object.entries(componentCounts)
       .filter(([, n]) => n > 0)
@@ -370,7 +368,7 @@ export default function DashboardPage() {
       .slice(0, 8);
   }, [componentCounts]);
 
-  const assetMax = componentByType[0]?.[1] ?? 1;
+  const typeMax = componentByType[0]?.[1] ?? 1;
 
   // traffic status code breakdown
   const trafficByCodes = React.useMemo(() => {
@@ -1186,12 +1184,12 @@ export default function DashboardPage() {
               {componentByType.map(([type, count]) => (
                 <div key={type} className="flex items-center gap-2 text-xs">
                   <span className="w-8 shrink-0 text-right text-[10px] text-muted-foreground">
-                    {ASSET_TYPE_LABELS[type] ?? type}
+                    {componentTypeLabel(type)}
                   </span>
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
                     <div
-                      className={cn("h-full rounded-full", ASSET_COLORS[type] ?? "bg-slate-400")}
-                      style={{ width: `${(count / assetMax) * 100}%` }}
+                      className={cn("h-full rounded-full", COMPONENT_COLORS[type] ?? "bg-slate-400")}
+                      style={{ width: `${(count / typeMax) * 100}%` }}
                     />
                   </div>
                   <span className="w-4 text-right tabular-nums">{count}</span>

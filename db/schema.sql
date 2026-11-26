@@ -111,11 +111,12 @@ ALTER TABLE components
     ADD COLUMN IF NOT EXISTS binary_path TEXT,
     ADD COLUMN IF NOT EXISTS config_path TEXT,
     ADD COLUMN IF NOT EXISTS started_by  TEXT,
-    ADD COLUMN IF NOT EXISTS component_name TEXT,
     ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending',
     ADD COLUMN IF NOT EXISTS notes  TEXT NOT NULL DEFAULT '';
 
--- 老库列名对齐：service_name → component_name（组件名）
+-- 老库列名对齐：service_name → component_name（组件名）。必须排在“补齐 component_name 列”之前：
+-- 先补出一个空的 component_name，下面的改名就永远不成立，组件名全成了空值，再往下会被当成没有
+-- 组件语义的行删掉。
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM information_schema.columns
@@ -125,23 +126,13 @@ BEGIN
         ALTER TABLE components RENAME COLUMN service_name TO component_name;
     END IF;
 END $$;
+ALTER TABLE components ADD COLUMN IF NOT EXISTS component_name TEXT;
 
 -- type 值域换成组件类型（先把老数据迁正，再加 CHECK，否则老值会挡住约束）
 ALTER TABLE components ALTER COLUMN type SET DEFAULT 'other';
 ALTER TABLE components DROP CONSTRAINT IF EXISTS assets_type_check;
 ALTER TABLE components DROP CONSTRAINT IF EXISTS components_type_check;
 ALTER TABLE components DROP CONSTRAINT IF EXISTS components_status_check;
-
--- 老库列名对齐：service_name → component_name（组件名）
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM information_schema.columns
-                WHERE table_schema = current_schema() AND table_name = 'components' AND column_name = 'service_name')
-       AND NOT EXISTS (SELECT 1 FROM information_schema.columns
-                WHERE table_schema = current_schema() AND table_name = 'components' AND column_name = 'component_name') THEN
-        ALTER TABLE components RENAME COLUMN service_name TO component_name;
-    END IF;
-END $$;
 
 -- 剩下的网络资产行（域名/IP/子域/APP/端点）没有组件语义，删除
 DELETE FROM components

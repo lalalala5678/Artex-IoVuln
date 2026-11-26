@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -40,22 +39,22 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 这里的服务只当 HTTP 处理器用：上下文在 New 之前就取消，调度器的 5 秒并发裁定和各个后台
+	// 协程都不会运行（同 trafficEvidenceServer）。调度器每次裁定都会让没有模型的任务在“排队 /
+	// 启动”之间跳变，和保存备注无关，却可能恰好落在一次保存的前后之间。
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	cancel()
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	s.archiveWG.Wait()
+	<-s.side.done
+	// New 还会异步跑一次准入裁定（go s.reconcileConcurrency()）：同步再跑一次，它就一定结束在
+	// 第一个基线之前，之后任务处于稳定状态——开了并发上限时排在队列里，没开时保持原样。
+	s.reconcileConcurrency()
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler := s.Handler()
-	// 新任务的首次准入（bootstrap）由任务的唤醒触发：没有配置模型时引擎把它排进队列等待。
-	// 先主动触发一次并等它落定，再开始保存备注；否则这次准入会被第一次保存顺带唤醒、恰好落在
-	// 它的前后之间，被误判成"保存改变了执行状态"（经 HTTP 创建的任务在创建时就已走过这一步）。
-	task.Notify()
-	deadline := time.Now().Add(5 * time.Second)
-	for !task.lifecycleSnapshot().Queued && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
 	request := func(path, body string, authenticated bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(body))
 		if authenticated {
@@ -71,8 +70,8 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			for _, remark := range []string{"  中文备注 📝\n第二行 <script>alert(1)</script>  ", strings.Repeat("📝", maxRemarkRunes), ""} {
 				body, _ := json.Marshal(map[string]string{"remark": remark})
-				// 基线取每次保存之前的状态：服务启动时引擎会按并发上限给任务排队（共享测试库里还有
-				// 别的用例留下的任务），那是准入结果，不是保存备注造成的；保存本身不得改变它。
+				// 基线取每次保存之前的状态（共享测试库里别的用例留下的并发上限设置，决定这个任务
+				// 现在是排队还是等待）；保存本身不得改变它。
 				before := task.lifecycleSnapshot()
 				rec := request(path, string(body), true)
 				if rec.Code != http.StatusOK {

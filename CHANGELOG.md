@@ -8,7 +8,7 @@
 
 本版本是 **Artex-IoVuln** 的第一个版本：把 [RuoJi6/ARTEX](https://github.com/RuoJi6/ARTEX) v0.3.31（自主渗透测试主线）合并进 ARTEX-IOT（固件审计分支），版本号沿用 ARTEX-IOT 的编号。合并以 ARTEX-IOT 的固件审计与组件模型为底，带入 RuoJi6 的编排与平台能力；相对两个上游的取舍见 README「本次合并的取舍」。
 
-> 升级注意：内置更新源仍指向 ARTEX-IOT 的仓库，一键更新会把程序覆盖成 ARTEX-IOT 的发行版，更新源确定前请用源码编译升级。拿本版本去连 RuoJi6/ARTEX 或 ARTEX-IOT 的旧库时，首次启动会自动迁移：RuoJi6 库的 `assets` 表原地改名为 `components`，删除网络资产专用列并清掉没有组件语义的行；两个上游的内置 Agent 提示词一律对齐到本版本默认值（旧版本保留在版本历史里），内置工具的说明、参数与默认绑定只对仍是上游出厂默认值的行对齐，升级前改过的保持不变并在启动日志里列出；内置的 `auditor`（ARTEX-IOT）与 `asset_mapper`（RuoJi6）被移除。迁移会删除数据且不可回退，动手前务必备份，细节见 README「从 RuoJi6/ARTEX 或 ARTEX-IOT 升级到本版本」。
+> 升级注意：内置更新源仍指向 ARTEX-IOT 的仓库，一键更新会把程序覆盖成 ARTEX-IOT 的发行版，更新源确定前请用源码编译升级。拿本版本去连 RuoJi6/ARTEX 或 ARTEX-IOT 的旧库时，首次启动会自动迁移：RuoJi6 库的 `assets` 表原地改名为 `components`，删除网络资产专用列并清掉没有组件语义的行（指向这些行的锚点与任务关联随之级联删除），资产合集与资产拦截规则表被删除；两个上游的内置 Agent 提示词一律对齐到本版本默认值（旧版本保留在版本历史里），内置工具的说明、参数与默认绑定只对仍是上游出厂默认值的行对齐，升级前改过的保持不变并在启动日志里列出；内置的 `auditor`（ARTEX-IOT）与 `asset_mapper`（RuoJi6）被移除。迁移会删除数据且不可回退，动手前务必备份，细节见 README「从 RuoJi6/ARTEX 或 ARTEX-IOT 升级到本版本」。
 
 ### 新增的功能
 
@@ -45,6 +45,7 @@
 - **任务详情「流量」页签按靶机 IP 筛选**：`GET /api/traffic?task_id=…` 与 `GET /api/traffic/hosts?task_id=…` 改为按任务范围里目标设备（`device`）的 IP 过滤，含直接来源任务。
 - **发布流水线**：采用 RuoJi6 的 Release 工作流——五平台构建并附 ZIP 与 `SHA256SUMS`、原生 amd64 / arm64 镜像构建与启动冒烟测试、Docker Hub 推送、GitHub Release；去掉其中的演示站部署。
 - **产品名与版本**：名称定为 Artex-IoVuln，版本号从 0.3.17 起；二进制名 `artex` 与 Go module 路径不变。
+- **DeepSeek 网络搜索改走 DeepSeek 独立的 Search / Fetch API**（RuoJi6 上游在 v0.3.10 之后的改动，上游变更日志未单列；下方 0.3.10 的条目描述的是最初的实现）：使用单独的 DeepSeek Search API Key（`deepseek_search_api_key`），不再复用当前 LLM 配置，也不占用一次模型调用；提供 `deepseek_search`（返回标题、链接与摘要）和 `deepseek_fetch` 两个工具，请求可走搜索出口代理。ARTEX-IOT 原有的实现是经模型接口内置工具搜索，升级后需要在设置页单独填写 Search API Key，否则 DeepSeek 来源不提供搜索工具。
 - **老库升级时对内置工具的规则**：提示词一律对齐；工具的说明、参数和默认绑定只对“仍是上游出厂默认值”的行对齐，管理员改过的行保持不变并在启动日志里列出。出厂默认值取自两个上游各自最新版本首次建库的结果（`server/legacy_tool_defaults.go`）。ARTEX-IOT 原有的归并工具刷新步骤同样遵守这条规则，上游测试 `TestFindingCaseToolMigrationPreservesBindings` 的断言相应调整。
 
 ### 删除的功能
@@ -69,6 +70,8 @@
 - **全新 clone 按文档从源码编译内嵌版失败**（两个上游都有）：`install.sh`、`update.sh` 与 README 的编译步骤直接把前端产物拷到 `server/webui/dist`，而全新 clone 里没有 `server/webui/` 目录；现在先创建目录再拷贝。
 - **工具页「恢复默认」把编排类工具的绑定重置成只剩 `auto`**（RuoJi6 上游问题）：对漏洞案例工具点一次恢复默认，reporter 就调不到它们；流量工具（`traffic_get` 等）则直接 404。现在每个内置工具都恢复成全新库最终得到的默认绑定。
 - **Auto 提示词里的工具名笔误**（两个上游都有）：写成 `update_skill`，实际工具是 `update_skill_file`。
+- **更早的 ARTEX-IOT 库升级时组件被整批删掉**（ARTEX-IOT 上游问题）：`schema.sql` 先补出一个空的 `component_name` 列，`service_name → component_name` 的改名因此永远不成立，组件名全部为空，紧接着被当成没有组件语义的行删除。现在先改名再补列；ARTEX-IOT 0.3.16 的库已完成改名，不受影响。
+- **界面文字**：总览页的「组件分布」按组件类型显示名称和颜色（原先沿用资产类型的文案，组件类型显示成原始代码），统计卡的说明不再写成「跨任务共享」（共享默认关闭）；「无成果止损」的终止说明里残留的「资产」改为「组件」；示例数据里去掉已下线的 ScopeSentry skill。
 - **测试**：RuoJi6 上游有三个测试在 v0.3.31 上本身失败（审批生命周期的期望值停留在更早的行为、审批记录日期筛选的夹具日期、归档格式写死为 3），已按实际行为修正；另修掉会让后续测试偶发失败的资源泄漏：一批用例用不可取消的上下文启动服务且从不收尾，服务的调度器等后台协程在共享测试库上持续运行（现统一经由会正确收尾的 `startTestServer`）；`TestRemarksRoundTripPreservesExecutionState` 的生命周期基线改为每次保存前即时记录。`server` 的测试启动时会清掉环境里的模型凭据变量，测试进程不会再拿开发机的 `OPENAI_API_KEY` 去调用真实模型。新增一条跨模块链路测试：组件 → 漏洞 → 漏洞案例 → 组件引用 → 任务情报 → 任务间可见性 → 组件覆盖度。
 
 ## [0.3.16] - 2026-11-13
