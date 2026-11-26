@@ -36,7 +36,6 @@
 - **组件梳理**：取代 RuoJi6 的「资产拓扑梳理」。在任务详情的覆盖度图上发起，由内置的 `component_mapper` Agent 基于本任务（及直接来源任务）的真实组件数据，整理组件暴露面与启动 / 依赖关系；不探测目标、不修改组件库，结果是一场对话的回复，在对话页阅读。
 - **共享全局组件**：任务级开关，默认关闭——任务只看到自己和直接来源任务的组件，以及被自己的探索图节点（事实、意图、漏洞、流量绑定）锚定的组件；打开后可见整个组件库，任务列出的企业与 planner 的组件计数也照此口径。
 - **REA 逆向工具**：预置名为 `REA` 的 stdio MCP 服务端（命令 `rea mcp`，本机有 `rea` 才启用）和 skill `rea-reverse`，提供不运行样本的静态逆向——加固、ELF / PE 结构、导入 / 导出、Go / Rust / .NET / IL2CPP 元数据、固件容器清点与差异比对；配置 Ghidra / IDA / Kuna / Hopper 引擎后可反编译。
-- **实车测试技能**：新增四个预置技能——`vehicle-can-uds`（CAN/UDS 诊断：被动监听、DID、0x27 安全访问的取证与算法还原、DoIP）、`ivi-android`（车机 ADB 枚举、提权面、浏览器内核、敏感数据定位、内置 APK 逆向）、`tsp-app-api`（车联网 APP 与 TSP 接口的鉴权/越权/重放测试、设备身份冒充）、`keyless-nearfield`（蓝牙钥匙、NFC、PEPS、车载热点、USB），默认对执行类 Agent 可见。`firmware-extract` 此前默认对任何 Agent 都不可见，现在同样默认可见。
 - **Docker 部署**：保留 RuoJi6 的 Dockerfile 与 compose，Node 升到 24.x，镜像加入录屏依赖（`xvfb` / `tmux` / `xterm` / `ffmpeg` / `x11-utils`）、固件解包（`binwalk` / `squashfs-tools`）、二进制检视（`binutils` / `file`）、`procps` 与 REA 6.9.0；compose 默认改用本地构建的 `artex-iovuln:latest`。
 
 ### 变更

@@ -11,8 +11,6 @@
 
 并入的 RuoJi6 编排能力负责让这件事自主跑下去：planner 心跳、可热更新的 Worker 池、任务级 LLM 配置链、意图级控制与重跑、冷节点压缩、操作约束、来源任务继承，以及 Reporter / Retester Agent；二进制与固件容器的静态分析另预置了 [REA](#rea-逆向工具)。
 
-实车测试另带四个预置技能，默认对执行类 Agent 可见：[`vehicle-can-uds`](skills/vehicle-can-uds/SKILL.md)（CAN 被动监听、ISO-TP/UDS、DID 读取、0x27 安全访问的取证与算法还原路线、DoIP）、[`ivi-android`](skills/ivi-android/SKILL.md)（车机接入与 ADB 枚举、提权面、浏览器内核、敏感数据定位、内置 APK 逆向）、[`tsp-app-api`](skills/tsp-app-api/SKILL.md)（车联网 APP 与 TSP 接口的抓包、鉴权/越权/重放测试、设备身份冒充）、[`keyless-nearfield`](skills/keyless-nearfield/SKILL.md)（蓝牙钥匙、NFC、PEPS 遥控、车载热点、USB）。每个技能都写明了真车上不能碰的操作和交付时该留的证据。
-
 反编译导出的前提是 **IDA 9.0+**（提供无头 `idat`）与 **INP.py**。IDA 出于版权考虑请自行安装，只要保证 9.0 及以上；INP 插件来源于开源项目 [IDA-NO-MCP](https://github.com/P4nda0s/IDA-NO-MCP)，但本项目的 `INP.py` 有改动，**请使用仓库根目录的这一份**。
 
 把 `INP.py` 放到 IDA 安装目录的 `plugins/` 下，然后在「系统配置 → 反编译」里填写 IDA 安装目录（或设置环境变量 `ARTEX_IDA_DIR`，也可以把 `idat` 加进 `PATH`）。
