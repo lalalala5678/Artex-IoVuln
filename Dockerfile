@@ -6,20 +6,35 @@
 # 不再模拟 Next/Go 编译，速度快得多。
 #
 # 本地手动构建镜像时，先自行准备二进制：
-#   cd web && npm run build:static && cd ..
-#   cp -r web/out server/webui/dist
+#   cd web && npm ci && npm run build:static && cd ..
+#   rm -rf server/webui/dist && cp -r web/out server/webui/dist
 #   CGO_ENABLED=0 GOARCH=amd64 go build -tags embedui -o dist/amd64/artex ./cmd/artex
-#   docker build -t artex:local .
+#   docker build -t artex-iov:latest .
+# arm64 机器把上面两处 amd64 换成 arm64；完整步骤见 README「Docker 部署」。
 FROM python:3.12-slim-bookworm
 ARG TARGETARCH
 # 常用工具：ripgrep / curl / vim，加一批 recon 常备件（按需增删）。
-# Node 从 NodeSource 装 22.x，与前端构建使用的主版本一致。
+# Node 从 NodeSource 装 24.x：录屏与 REA 都跑在这个 Node 上，REA（rea-agents）
+# 的 engines 要求 ^22.23.4 || ^24.22.1 || >=26.12.1。engines 不满足时 npm 只告警不失败，
+# 所以装完显式校验：低于 24.22 直接让构建失败。
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim git jq unzip \
       tzdata \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
-    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/* \
+    && node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 24 || (major === 24 && minor < 22)) { console.error("需要 Node >= 24.22（rea-agents 的 engines），当前 " + process.versions.node); process.exit(1); }'
+# 录屏（PoC 复现录屏）依赖：录制器会拉起 Xvfb / tmux / xterm / ffmpeg / xwininfo / xdpyinfo
+# （x11-utils 提供后两个）。录屏 app 为 chrome 时还需要 google-chrome，镜像刻意不装。
+# 固件解包与二进制检视：binwalk / unsquashfs（squashfs-tools）是 firmware-extract skill 的解包工具；
+# binutils / file 提供 readelf / strings / objdump / file，解包后看组件二进制要用（基础镜像里没有）。
+# procps：REA 在 Linux 上做进程归属检查，需要 procps 兼容的 ps。
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      xvfb tmux xterm ffmpeg x11-utils \
+      binwalk squashfs-tools \
+      binutils file \
+      procps \
     && rm -rf /var/lib/apt/lists/*
 # 预装 Playwright MCP 与 CLI（全局），运行时不再 npx 联网下载。
 # @playwright/mcp：browser MCP 直接 `npx @playwright/mcp`（已全局装好，无需 -y/@latest）。
@@ -30,6 +45,11 @@ RUN npm install -g @playwright/mcp@latest @playwright/cli@latest playwright@late
     && playwright-cli --help \
     && playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
+# REA（npm 包 rea-agents，版本固定）：二进制 / 固件容器的静态逆向分析。应用预置了名为 REA
+# 的 MCP 服务端，以 `rea mcp` 启动它；用法见 skills/rea-reverse。反编译引擎（Ghidra / IDA /
+# Kuna / Hopper）不随镜像分发，需要时自行安装并用环境变量指路（见 README「REA 逆向工具」）。
+RUN npm install -g rea-agents@6.9.0 \
+    && rea --version
 WORKDIR /app
 ENV TZ=Asia/Shanghai
 # 预编译好的对应架构二进制（dist/amd64/artex 或 dist/arm64/artex）

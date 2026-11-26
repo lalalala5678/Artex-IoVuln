@@ -7,6 +7,7 @@
 #   docker compose -f docker-compose.bench.yml logs -f
 #   docker compose -f docker-compose.bench.yml down            # 停止(加 -v 连数据卷一起删)
 # 浏览器：http://localhost:8787（用 ADMIN_PASSWORD 登录）
+# 注意：Dockerfile.bench 与 bench/ 目录不随仓库发布（见 .gitignore），本文件只在本机已有这两样时可用。
 
 services:
   artex-bench:
