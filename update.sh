@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ARTEX 更新脚本：本地编译更新（重建二进制）。
+# ARTEX-IoV 更新脚本：本地编译更新（重建二进制）。
 # DB 迁移无需手动执行——artex 每次启动都会幂等重跑 schema.sql（含 ADD COLUMN/CREATE
 # INDEX IF NOT EXISTS），所以“重启即迁移”。数据（./data、./skills）不受影响。
 set -euo pipefail
@@ -21,7 +21,7 @@ sync_repo(){
 }
 
 echo "=============================="
-echo "  ARTEX 更新（本地编译）"
+echo "  ARTEX-IoV 更新（本地编译）"
 echo "=============================="
 
 command -v go >/dev/null 2>&1 || die "未检测到 Go（>=1.26）：https://go.dev/dl/"

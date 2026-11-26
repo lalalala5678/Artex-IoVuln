@@ -1,15 +1,15 @@
 @echo off
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
-title ARTEX-IOT Installer
+title ARTEX-IoV Installer
 
 echo ============================================================
-echo    ARTEX-IOT  -  Local install (build from source and run)
+echo    ARTEX-IoV  -  Local install (build from source and run)
 echo ============================================================
 echo.
 echo This will: check Go and Node, configure the PostgreSQL
 echo connection, build the single binary with the embedded web UI,
-echo and start ARTEX at http://localhost:8787
+echo and start ARTEX-IoV at http://localhost:8787
 echo.
 echo Requirements: Go ^>= 1.26, Node.js (npm), a reachable PostgreSQL,
 echo and an internet connection for the first build.
@@ -81,7 +81,7 @@ if defined NEED_REOPEN (
 REM ---------- Step 3/6: database ----------
 echo.
 echo [3/6] PostgreSQL connection
-echo       ARTEX needs a running PostgreSQL. The backend creates the
+echo       ARTEX-IoV needs a running PostgreSQL. The backend creates the
 echo       database and tables itself on first start (the DB user needs
 echo       permission to create a database, or create it beforehand).
 echo       No PostgreSQL yet? Install it and start the service first:
@@ -173,9 +173,9 @@ echo       built: artex.exe
 REM ---------- launch ----------
 echo.
 echo ============================================================
-echo   Build complete. Starting ARTEX...
+echo   Build complete. Starting ARTEX-IoV...
 echo ============================================================
-start "ARTEX-IOT" cmd /c start.bat
+start "ARTEX-IoV" cmd /c start.bat
 echo [*] Waiting for http://localhost:8787 to come up...
 set /a tries=0
 :waitloop
@@ -189,19 +189,19 @@ goto waitloop
 :ready
 start "" http://localhost:8787
 echo.
-echo [+] ARTEX is running:  http://localhost:8787
+echo [+] ARTEX-IoV is running:  http://localhost:8787
 echo     First visit goes to /setup to set the admin password.
 goto done
 
 :timeout
 echo.
-echo [!] Timed out waiting for the server. Look at the "ARTEX-IOT" window
+echo [!] Timed out waiting for the server. Look at the "ARTEX-IoV" window
 echo     for errors (most often the PostgreSQL connection in config.json).
 echo     Once it prints "listening", open http://localhost:8787 manually.
 
 :done
 echo.
-echo   Stop ARTEX:   close the "ARTEX-IOT" window.
+echo   Stop ARTEX-IoV:   close the "ARTEX-IoV" window.
 echo   Start again:  double-click start.bat
 echo   Rebuild:      run install.bat again (choose to overwrite config if asked)
 echo.

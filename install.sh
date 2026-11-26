@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ARTEX 安装脚本：本地编译运行（需已有 PostgreSQL）
+# ARTEX-IoV 安装脚本：本地编译运行（需已有 PostgreSQL）
 set -euo pipefail
 cd "$(cd "$(dirname "$0")" && pwd)"
 
@@ -10,7 +10,7 @@ die(){  printf '\033[31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 ask(){  local p="$1" d="${2:-}" a; read -rp "$p${d:+ [$d]}: " a; echo "${a:-$d}"; }
 
 echo "=============================="
-echo "  ARTEX 安装（本地编译运行）"
+echo "  ARTEX-IoV 安装（本地编译运行）"
 echo "=============================="
 
 # ── 数据库连接（需已有 PostgreSQL）─────────────────
