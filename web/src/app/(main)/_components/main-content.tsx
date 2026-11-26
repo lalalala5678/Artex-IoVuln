@@ -93,7 +93,7 @@ function MainContentInner({ children }: { children: ReactNode }) {
             <Link
               href="/function/decompile"
               prefetch={false}
-              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors"
+              className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-muted-foreground text-xs transition-colors hover:text-foreground"
               title="反编译浏览（IDA 导出产物）"
             >
               <BinaryIcon className="size-3.5" /> 反编译
