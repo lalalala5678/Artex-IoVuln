@@ -124,6 +124,8 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ./build.sh --release
 # 产物：dist/artex-<版本>-<os>-<arch>.zip
 # 版本取自 ARTEX_BUILD_VERSION（默认 git describe）；例如 ARTEX_BUILD_VERSION=v0.3.17 → dist/artex-0.3.17-linux-amd64.zip
+# 注意：仓库历史里带着 RuoJi6 的 tag，本版本（0.3.17）还没有打 tag 时，默认的 git describe 会得到
+# “v0.3.31-…”这样的版本号。要得到 0.3.17，请显式指定 ARTEX_BUILD_VERSION=v0.3.17，或先打 v0.3.17 tag。
 ```
 
 UPX 自解压二进制可能与部分 Linux 内核、虚拟化环境或安全策略不兼容，因此默认不启用。可用 `ARTEX_TARGETS` 自定义目标；确认目标运行环境兼容时，可显式传入 `--upx` 进一步缩小二进制：
@@ -405,7 +407,7 @@ RuoJi6 在 v0.3.19 – v0.3.27 之间还有一批能力没有写进上游变更�
 - REA（可选）：满足 `^22.23.4 || ^24.22.1 || >=26.12.1` 的 Node.js（例如 24.22 及以上的 24.x）与 procps，`npm install -g rea-agents@6.9.0`，见 [REA 逆向工具](#rea-逆向工具)。
 - 后端：`go run ./cmd/artex`（不带 `-tags embedui` 则不内嵌前端）
 - 前端：`cd web && npm run dev`（`/api` 反代到后端，带热更新）
-- 测试：`go test ./...`（**务必指向独立测试库**：`ARTEX_PG_DSN=postgres://…/artex_test`，`db` / `server` 的用例会真写库）
+- 测试：`go test ./...`（**务必指向独立测试库**：`ARTEX_PG_DSN=postgres://…/artex_test`，`db` / `server` 的用例会真写库）。`server` 的测试启动时会清掉环境里的模型凭据变量（`OPENAI_API_KEY` 等），不会调用真实模型；复测录屏的用例需要 `xvfb tmux xterm ffmpeg`，缺依赖时跳过。
 - 反编译：先在「系统配置 → 反编译」填 IDA 目录并点「测试」，它会实际解析 `idat` 与 `INP.py`
 - Mock 预览（无后端）：`cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
 
