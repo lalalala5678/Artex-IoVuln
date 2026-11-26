@@ -967,7 +967,8 @@ CREATE TABLE IF NOT EXISTS agents (
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT agents_role_ck CHECK (role IN ('goals','main','planner','worker','assistant'))
 );
--- agents.role 白名单：判重审计（auditor）是新的内置角色，扩一次 CHECK（幂等重建）。
+-- agents.role 白名单扩一次 CHECK（幂等重建）。'auditor' 是 ARTEX-IOT 漏洞判重审计留下的取值：
+-- 该功能已下线，代码不再写入这个角色；但老库可能仍带有 role='auditor' 的行，所以 CHECK 里保留它。
 ALTER TABLE agents DROP CONSTRAINT IF EXISTS agents_role_ck;
 ALTER TABLE agents ADD  CONSTRAINT agents_role_ck CHECK (role IN ('goals','main','planner','worker','assistant','auditor'));
 -- 加列迁移(已发版,旧库升级补列;新库 CREATE 已含。迁移不带 CHECK:旧库存量安全 + 后端写入白名单兜底)。
@@ -1339,15 +1340,6 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS poc_files JSONB NOT NULL DEFAULT '
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS name   TEXT NOT NULL DEFAULT '';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report TEXT NOT NULL DEFAULT '';
--- 漏洞判重审计（auditor）：merged_from 存被合并旧行的完整快照（一维平表）；
--- audited_at/audit_result 记录归位结论，人工重审时用来判断是否已有结论。
-ALTER TABLE findings ADD COLUMN IF NOT EXISTS merged_from  JSONB;
-ALTER TABLE findings ADD COLUMN IF NOT EXISTS audited_at   TIMESTAMPTZ;
-ALTER TABLE findings ADD COLUMN IF NOT EXISTS audit_result TEXT NOT NULL DEFAULT '';
--- 待审判重的扫描索引：未合并产物、未审计过的行（对账/进度查询都走它）。
-CREATE INDEX IF NOT EXISTS idx_findings_audit_queue ON findings(task_id, id)
-    WHERE merged_from IS NULL AND audited_at IS NULL;
-
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_findings_task ON findings(task_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_time ON findings(created_at DESC);
@@ -1373,6 +1365,24 @@ BEGIN
 END $$;
 DROP INDEX IF EXISTS idx_findings_asset_ids;
 CREATE INDEX IF NOT EXISTS idx_findings_component_ids ON findings USING GIN(component_ids jsonb_path_ops);
+
+-- 老库残留列：两个上游各自定义过、本版本不再写入的列（RuoJi6 的 components.extra /
+-- components.open_ports，ARTEX-IOT 的 findings.audit_result）。这里不删它们（保留老数据），
+-- 但要去掉 NOT NULL：按归档或备份的 JSON 行恢复时，缺键的列得到的是 NULL 而不是列默认值，
+-- NOT NULL 会让「把别的实例导出的归档导入由老库升级而来的实例」在恢复途中直接失败。
+DO $$
+DECLARE
+    pair text;
+BEGIN
+    FOREACH pair IN ARRAY ARRAY['components.extra', 'components.open_ports', 'findings.audit_result'] LOOP
+        IF EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = split_part(pair, '.', 1)
+                      AND column_name = split_part(pair, '.', 2)) THEN
+            EXECUTE format('ALTER TABLE %I ALTER COLUMN %I DROP NOT NULL', split_part(pair, '.', 1), split_part(pair, '.', 2));
+        END IF;
+    END LOOP;
+END $$;
 
 -- 手动复测属于独立会话；结论与原漏洞处置状态分开保存。
 CREATE TABLE IF NOT EXISTS finding_retests (

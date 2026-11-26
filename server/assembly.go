@@ -217,6 +217,14 @@ func seedPrompts(pg *db.DB) {
 	}
 }
 
+// retiredFindingAuditTools lists the built-in tools of ARTEX-IOT's finding-audit
+// agent, which is no longer shipped: the three tools only that agent used and the
+// trigger tool that was bound to mainagent / auto. Seeds no longer insert them, so
+// wireTools prunes the rows an ARTEX-IOT database still holds.
+var retiredFindingAuditTools = []string{
+	"audit_get_findings", "consolidate_findings", "keep_separate", "request_finding_audit",
+}
+
 // wireTools seeds the built-in tool catalog (idempotent, first-insert only so page
 // edits survive restart) and wires the DB tools table into the agent runtime: at
 // tool-assembly time each built-in tool is filtered by its agent binding / enabled
@@ -258,6 +266,10 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		"insert_assets", "list_assets", "list_untested_assets", "asset_neighbors",
 		"delete_assets", "delete_assets_by_host",
 	}); err != nil {
+		log.Printf("[tools] 清理已下线工具失败: %v", err)
+	}
+	// 漏洞判重审计（ARTEX-IOT）下线后不再播种的内置工具，老库里的行同理一并清掉。
+	if err := pg.PruneBuiltinTools(retiredFindingAuditTools); err != nil {
 		log.Printf("[tools] 清理已下线工具失败: %v", err)
 	}
 	// Seed the traffic host tools so they're bindable per-agent like built-ins.

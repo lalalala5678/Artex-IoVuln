@@ -214,11 +214,6 @@ var builtinAgents = []builtinAgent{
 	{"component_mapper", "组件梳理", "assistant", "组件梳理助手：基于真实组件数据梳理本任务组件的暴露面与启动/依赖关系，不凭空推断连接。", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
 	{"pentest", "渗透测试", "assistant", "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。", nil, true, intp(0)},
-	// auditor:内置「漏洞判重审计」agent。按批次工作(一批新漏洞一个会话,会话内可多次合并),
-	// 只在任务内跑,由 report_finding / 人工触发驱动,不经对话页。
-	{"auditor", "漏洞审计", "auditor", "判重审计：读本任务（含直接来源任务）的漏洞原文，把本质相同的整合成一条并删掉旧行；一次会话可合并多组。", []promptVar{
-		{"DataDir", "数据根目录（PoC/任务产物所在）", "/data", "runtime"},
-	}, false, intp(300)},
 }
 
 // migratePocBareNamePrompt 把库里的 PoC 提示词说法统一成「填 save_poc 返回的 name」。
@@ -283,6 +278,11 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 				return fmt.Errorf("agent %s var %s: %w", a.key, v.name, err)
 			}
 		}
+	}
+	// 判重审计（auditor）已随 ARTEX-IOT 的漏洞判重 Agent 一起下线，这里不再播种。老库里它
+	// 留下的内置行要清掉，否则 agent 列表会多出一个跑不起来的角色；行不存在时什么也不做。
+	if err := d.removeRetiredBuiltinAgent("auditor"); err != nil {
+		return fmt.Errorf("cleanup retired agent auditor: %w", err)
 	}
 	// Drop catalog entries for variables that were renamed, so the white-list no
 	// longer advertises a name templates can't resolve (EngagementTitle→Description).
@@ -349,6 +349,37 @@ ON CONFLICT (name) DO NOTHING`, reaAvailable()); err != nil {
 		return fmt.Errorf("seed intercept rules v4: %w", err)
 	}
 	return nil
+}
+
+// removeRetiredBuiltinAgent deletes the row of a built-in agent the code no longer
+// ships (builtin=true only; 用户自建的同名 agent 不动). Idempotent: a missing row is a
+// no-op. agent_prompts / agent_prompt_vars / agent_visibility / agent_skill_visibility
+// cascade from agents (ON DELETE CASCADE). Rows that point at the agent by key
+// without a foreign key — the `agents` JSONB binding on tools and agent_triggers —
+// are removed in the same transaction, and only when the built-in row was really
+// deleted, so a user's own agent under the same key keeps its bindings.
+// Conversations and the skill/tool usage ledgers keep their agent_key as history.
+func (d *DB) removeRetiredBuiltinAgent(key string) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM agents WHERE key=$1 AND builtin`, key)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n > 0 {
+		if _, err := tx.Exec(`UPDATE tools SET agents = agents - $1 WHERE agents ? $1`, key); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM agent_triggers WHERE agent_key=$1`, key); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // reaAvailable reports whether the `rea` executable (npm package rea-agents) can be
