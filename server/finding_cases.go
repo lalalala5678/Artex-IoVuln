@@ -407,7 +407,9 @@ func (s *Server) seedFindingCaseTools() {
 		if previousReview == "true" {
 			continue
 		}
-		if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, json.RawMessage(`["reporter"]`)); err != nil {
+		// 首插入的绑定 = 全新库最终得到的默认绑定（与 seedOrchestrationTools 同一份清单）。
+		bindings, _ := json.Marshal(orchestrationToolAgents(t.Name()))
+		if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, bindings); err != nil {
 			return
 		}
 		if previous != "true" || t.Name() == "complete_finding_case_review" {

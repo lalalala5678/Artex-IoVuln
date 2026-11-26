@@ -225,6 +225,11 @@ var retiredFindingAuditTools = []string{
 	"audit_get_findings", "consolidate_findings", "keep_separate", "request_finding_audit",
 }
 
+// trafficToolAgents is the traffic host tools' code-defined default binding: what a
+// fresh database ends up with (worker is the historical first insert, reporter was
+// added on top by seedFindingWorkflowTools's one-time binding migration).
+var trafficToolAgents = []string{"worker", "reporter"}
+
 // wireTools seeds the built-in tool catalog (idempotent, first-insert only so page
 // edits survive restart) and wires the DB tools table into the agent runtime: at
 // tool-assembly time each built-in tool is filtered by its agent binding / enabled
@@ -273,10 +278,12 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		log.Printf("[tools] 清理已下线工具失败: %v", err)
 	}
 	// Seed the traffic host tools so they're bindable per-agent like built-ins.
-	// Default binding = worker (preserves prior behavior). Their runtime availability
-	// is still gated by the global capture switch (hostTools() returns them only when
-	// capture is on), so an off-capture binding simply never surfaces the tool.
-	trafficAgents, _ := json.Marshal([]string{"worker"})
+	// Default binding = worker + reporter: what a fresh database ends up with
+	// (reporter used to be appended by seedFindingWorkflowTools's one-time binding
+	// migration, which no longer matches these rows). Their runtime availability
+	// is still gated by the global capture switch (hostTools() returns them only
+	// when capture is on), so an off-capture binding simply never surfaces the tool.
+	trafficAgents, _ := json.Marshal(trafficToolAgents)
 	for _, t := range traffic.SeedToolMetas() {
 		schema, _ := json.Marshal(t.InputSchema())
 		if err := pg.SeedTool(t.Name(), t.Description(), schema, trafficAgents); err != nil {

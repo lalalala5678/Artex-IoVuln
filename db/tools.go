@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"slices"
 )
 
 // Tool is one row of the built-in tool catalog. key + handler live in code; this
@@ -52,6 +53,43 @@ func (d *DB) AddAgentToToolBinding(agentKey string, keys []string) error {
 		}
 	}
 	return nil
+}
+
+// AddDefaultToolBindings gives a system tool every agent key of its code-defined
+// default list that it lacks, appended, and never removes one; added reports whether
+// the row changed. When the result is exactly the default set — the row is an
+// untouched default an earlier release seeded — it is stored in the default order
+// instead, so the row equals a freshly seeded one. A row that lists keys of its own
+// keeps its order. No-op for custom tools, unknown keys, empty default lists and
+// rows that already have every default key.
+func (d *DB) AddDefaultToolBindings(key string, defaults []string) (added bool, err error) {
+	if len(defaults) == 0 {
+		return false, nil
+	}
+	t, err := d.GetTool(key)
+	if err != nil || t == nil || !t.System {
+		return false, err
+	}
+	agents := make([]string, 0, len(t.Agents)+len(defaults))
+	agents = append(agents, t.Agents...)
+	for _, a := range defaults {
+		if !slices.Contains(agents, a) {
+			agents = append(agents, a)
+			added = true
+		}
+	}
+	if !added {
+		return false, nil
+	}
+	if len(agents) == len(defaults) {
+		agents = defaults
+	}
+	raw, err := json.Marshal(agents)
+	if err != nil {
+		return false, err
+	}
+	_, err = d.Exec(`UPDATE tools SET agents=$2 WHERE key=$1 AND system`, key, raw)
+	return err == nil, err
 }
 
 // RemoveAgentFromToolBindings strips an agent key from every tool's `agents`

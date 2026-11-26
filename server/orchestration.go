@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -523,19 +525,17 @@ func (s *Server) deriveTaskStatus(t *Task) string {
 // agents). First-insert only, like the traffic seeds.
 func (s *Server) seedOrchestrationTools() {
 	// task-op + platform tools default-bind to the built-in Auto agent (它天生用来
-	// 操作平台)。SeedTool 首插入生效;老库已 seed 的行由 seedAutoDefaultBindings 补绑。
-	autoAgents, _ := json.Marshal([]string{"auto"})
+	// 操作平台)。绑定清单取 orchestrationToolAgents（= 全新库最终得到的默认绑定）；
+	// 老库已 seed 的行由 seedAutoDefaultBindings / seedMergedDefaultBindings 补绑。
 	for _, t := range s.orchestrationTools() {
 		schema, _ := json.Marshal(t.InputSchema())
-		bindings := autoAgents
-		if t.Name() == "bind_finding_traffic" || strings.Contains(t.Name(), "finding_case") || t.Name() == "search_finding_duplicates" || t.Name() == "get_finding_record" || t.Name() == "merge_finding_records" || t.Name() == "suggest_finding_merge" {
-			bindings = json.RawMessage(`["reporter"]`)
-		}
+		bindings, _ := json.Marshal(orchestrationToolAgents(t.Name()))
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
 	for _, t := range s.platformTools() {
 		schema, _ := json.Marshal(t.InputSchema())
-		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+		bindings, _ := json.Marshal(orchestrationToolAgents(t.Name()))
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()
@@ -567,6 +567,32 @@ func (s *Server) seedOrchestrationTools() {
 	// 注：pentest 的默认工具绑定无需迁移——BuiltinToolSeeds 在全新初始化时就把
 	// list_components/insert_components/report_finding/list_findings/list_companies 连同
 	// pentest 一起 seed 好了（项目尚无旧库，不做迁移）。
+	// 合并版收尾：上面各步都是首插入 only 或只认各自标记的回填，来自任一前身的老库都停在
+	// 它自己那套默认上。这两步放在最后，按合并版代码默认补齐内置工具绑定、刷掉旧提示词。
+	s.seedMergedDefaultBindings()
+	s.reseedSeededPrompts()
+}
+
+// orchestrationToolAgents returns the code-defined default binding of the cross-task
+// orchestration / platform tool `name`: exactly what a freshly seeded row ends up
+// with. It used to be a narrower first-insert list (["auto"], or ["reporter"] for
+// the finding-case tools) completed by flag-guarded backfills that run later
+// (seedAutoDefaultBindings, seedReporterAgent / migrateReporterWorkflow,
+// seedFindingWorkflowTools) — so a database whose flags were already set never
+// received the rest. First insert and the merged backfill now read this one list.
+func orchestrationToolAgents(name string) []string {
+	switch name {
+	case "get_finding_traffic":
+		return []string{"auto", "reporter", "worker", "planner", "mainagent", "pentest"}
+	case "bind_finding_traffic",
+		"search_finding_duplicates", "get_finding_record", "merge_finding_records", "suggest_finding_merge",
+		"complete_finding_case_review", "get_finding_case", "update_finding_case_report":
+		return []string{"reporter", "auto"}
+	case "get_task_graph", "get_task_node_detail", "get_task_worker_trace", "list_task_findings",
+		"list_task_worker_traces", "search_task_worker_traces", "update_finding_report":
+		return []string{"auto", "reporter"}
+	}
+	return []string{"auto"}
 }
 
 // migrateReporterWorkflow repairs databases created by the short-lived
@@ -624,10 +650,11 @@ func (s *Server) migrateReporterWorkflow() {
 	}
 }
 
-// refreshBuiltinToolSchemas propagates code schema/description changes on the
-// orchestration + platform tools into already-seeded rows ONCE per version flag —
-// SeedTool is first-insert-only, so a new param (e.g. spawn_task 的 llm_profile) never
-// reaches an old DB otherwise. Preserves each tool's agent binding + enabled flag.
+// refreshBuiltinToolSchemas propagates code description/schema changes on the built-in
+// tools (orchestration + platform, the built-in agent tools, the traffic host tools)
+// into already-seeded rows ONCE per version flag — SeedTool is first-insert-only, so a
+// new param (e.g. spawn_task 的 llm_profile) never reaches an old DB otherwise. Preserves
+// each tool's agent binding + enabled flag.
 // Bump the flag whenever these tools' schemas/descriptions change in code.
 func (s *Server) refreshBuiltinToolSchemas() {
 	// 合并版：两侧各自 bump 过一次刷新标记（RuoJi6 v8_finding_case_tools、ARTEX-IOT v9_poc_files_param），
@@ -636,32 +663,34 @@ func (s *Server) refreshBuiltinToolSchemas() {
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
+	refresh := func(name, desc string, schema any) {
+		raw, err := json.Marshal(schema)
+		if err != nil {
+			log.Printf("[tools] refresh %s schema failed: %v", name, err)
+			return
+		}
+		if err := s.m.pg.RefreshToolDefaults(name, desc, raw); err != nil {
+			log.Printf("[tools] refresh %s desc failed: %v", name, err)
+		}
+	}
 	tools := append(s.orchestrationTools(), s.platformTools()...)
 	for _, t := range tools {
-		schema, _ := json.Marshal(t.InputSchema())
-		if err := s.m.pg.RefreshToolDefaults(t.Name(), t.Description(), schema); err != nil {
-			log.Printf("[tools] refresh %s schema failed: %v", t.Name(), err)
-		}
+		refresh(t.Name(), t.Description(), t.InputSchema())
 	}
-	// 同时把部分内置 agent 工具刷成代码默认：
-	//   - goal_met：旧库 seed 的描述带“结束本轮规划”的误导，会让 planner 把它当成
-	//     “结束空轮”的手段、刚开跑就误判整个任务完成。
-	//   - insert_components：新增 related 入参(标记组件是否与当前任务相关、决定是否入覆盖度)，
-	//     SeedTool 首插入only，旧库已 seed 的 schema 否则收不到这个新参数。
-	//   - list_facts：改为分页，新增 limit/before/q 入参；旧库已 seed 的空 schema 否则
-	//     在工具管理页显示「无参数」，模型也拿不到这几个参数说明。
-	refreshBuiltin := map[string]bool{"goal_met": true, "insert_components": true, "list_facts": true, "report_finding": true, "save_poc": true}
+	// 内置 agent 工具也整体刷成代码默认。RuoJi6 老库的行还是资产模型那一版（add_hint / add_intent /
+	// record_fact / record_intelligence 的入参叫 asset_ids，add_task_scope 没有 firmware/device 类型和
+	// sha256，list_companies / node_detail / graph_overview 等带资产措辞），模型照旧 schema 传
+	// asset_ids 会静默丢掉组件关联。此前只定点刷 goal_met / insert_components / list_facts /
+	// report_finding / save_poc（旧描述误导、新增入参等），这里改为 BuiltinToolSeeds 全量，它们自然包含在内。
 	for _, sd := range agent.BuiltinToolSeeds() {
-		if !refreshBuiltin[sd.Key] {
-			continue
-		}
-		schema, _ := json.Marshal(sd.Schema)
-		if err := s.m.pg.RefreshToolDefaults(sd.Key, sd.Desc, schema); err != nil {
-			log.Printf("[tools] refresh %s desc failed: %v", sd.Key, err)
-		}
+		refresh(sd.Key, sd.Desc, sd.Schema)
+	}
+	// 流量 host 工具同理：首插入在 wireTools，ARTEX-IOT 老库的 traffic_get 还停在旧的描述与 schema。
+	for _, t := range traffic.SeedToolMetas() {
+		refresh(t.Name(), t.Description(), t.InputSchema())
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
-	log.Printf("[tools] 已刷新 orchestration/platform 工具 schema 到代码默认(一次性)")
+	log.Printf("[tools] 已把内置工具的描述与 schema 刷成代码默认(一次性)")
 }
 
 // unbindGoalMetDefault removes goal_met's default "planner" binding ONCE (guarded by
@@ -1063,4 +1092,123 @@ func (s *Server) seedAutoDefaultBindings() {
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// seedMergedDefaultBindings 把内置工具的默认绑定补齐到合并版的代码默认（一次性）。SeedTool 首插入
+// only：一个老库里的工具行只在首次入库时拿到当时的默认绑定，之后只被各自带标记的回填补过。两个
+// 前身各有各的回填和标记，来自任一前身的老库都是「自己那侧的标记已置、另一侧新增的默认绑定没有
+// 对应回填」，于是停在半套默认上——ARTEX-IOT 老库的 finding-case 工具没绑 auto、list_components /
+// list_companies 没绑 component_mapper；RuoJi6 老库的 list_companies 绑的是已下线的 asset_mapper
+// （db.Open 时已原地改名为 component_mapper）。这里按代码默认只补不删：补齐后恰好等于默认集合的行
+// 按代码顺序存，与全新库的行逐字一致；带用户自己加的 agent 的行只把缺的默认项补在后面，其余顺序不动。
+// 出错不落标记，下次启动重试。
+func (s *Server) seedMergedDefaultBindings() {
+	const flag = "merged_default_bindings_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	changed := 0
+	bind := func(key string, agents []string) bool {
+		added, err := s.m.pg.AddDefaultToolBindings(key, agents)
+		if err != nil {
+			log.Printf("[tools] %s 默认绑定补齐失败: %v", key, err)
+			return false // 出错则不落 flag，下次启动重试
+		}
+		if added {
+			changed++
+		}
+		return true
+	}
+	for _, sd := range agent.BuiltinToolSeeds() {
+		if !bind(sd.Key, sd.Agents) {
+			return
+		}
+	}
+	for _, t := range append(s.orchestrationTools(), s.platformTools()...) {
+		if !bind(t.Name(), orchestrationToolAgents(t.Name())) {
+			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+	log.Printf("[tools] 已按合并版代码默认补齐内置工具绑定: %d 个工具(一次性)", changed)
+}
+
+// seededPromptDefaults lists every agent whose prompt the code seeds, with the
+// code default: all of BuiltinPromptSeeds plus the credential processor — a preset
+// agent that is builtin=false (see seedCredentialProcessor), so its prompt is not
+// part of BuiltinPromptSeeds.
+func seededPromptDefaults() map[string]string {
+	defaults := agent.BuiltinPromptSeeds()
+	defaults[db.CredentialAgentKey] = agent.CredentialProcessorPrompt
+	return defaults
+}
+
+// reseedSeededPrompts 把代码播种过提示词的 agent 的【当前版本】刷成合并版的代码默认（一次性）。
+// SeedPromptIfEmpty 首插入 only，各 reseed*Prompt 又只认自己的标记：来自任一前身的老库，当前正文
+// 还是那一侧的旧默认（RuoJi6 的 auto / goals / mainagent / pentest / reporter / retester 点名
+// list_assets / insert_assets，ARTEX-IOT 的 auto / planner / reporter 是旧文案），照旧跑就是让 agent
+// 去调已经不存在的工具。与 reseedGoalsPrompt 同构：用版本管理追加一版新默认并切过去
+// （ResetPromptToDefault），旧版本留在历史里可找回；当前正文已等于代码默认的不动，全新库不会多出
+// 重复版本。排在上面各 reseed*Prompt 之后；尚未建行的 agent（全新库的 reporter / retester /
+// credential_processor 由各自的 seed 直接写入最新默认）跳过。出错不落标记，下次启动重试。
+func (s *Server) reseedSeededPrompts() {
+	const flag = "merged_prompt_reseed_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defaults := seededPromptDefaults()
+	keys := make([]string, 0, len(defaults))
+	for key := range defaults {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if !s.reseedSeededPrompt(key, defaults[key]) {
+			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// reseedSeededAgentPrompt does the merged reseed for one agent and reports whether it
+// may continue with the next one (false = a database error, to be retried on the next
+// start; an agent already on the code default counts as done).
+func (s *Server) reseedSeededPrompt(key, tmpl string) bool {
+	a, err := s.m.pg.GetAgentByKey(key)
+	if err != nil {
+		log.Printf("[prompts] 读取 agent %s 失败: %v", key, err)
+		return false
+	}
+	if a == nil {
+		return true // 尚未建行：全新库由各自的 seed 直接写入最新默认
+	}
+	// reporter / retester / credential_processor 是 builtin=false 的预置 agent，用户手建的同名 agent
+	// 与它们的区别只在提示词是不是产品自己播的种；各自的 seed 对这样的行都不覆盖，这里也一样。
+	if !a.Builtin && !s.productSeededPrompt(a.ID) {
+		return true
+	}
+	cur, err := s.m.pg.CurrentPrompt(a.ID)
+	if err != nil {
+		log.Printf("[prompts] 读取 %s 当前提示词失败: %v", key, err)
+		return false
+	}
+	if cur == tmpl {
+		return true // 已等于代码默认，不必追加重复版本
+	}
+	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf("[prompts] %s 提示词重刷为合并版默认失败: %v", key, err)
+		return false
+	}
+	log.Printf("[prompts] %s 提示词已追加合并版默认新版本(旧版本保留在历史里)", key)
+	return true
+}
+
+// productSeededPrompt reports whether the product itself seeded the prompt of the
+// builtin=false agent: some stored version was written by the system and is not the
+// generic starter text every agent created in the UI begins with.
+func (s *Server) productSeededPrompt(agentID int64) bool {
+	var seeded bool
+	err := s.m.pg.QueryRow(`SELECT EXISTS(SELECT 1 FROM agent_prompts WHERE agent_id=$1 AND updated_by='system' AND template_text<>$2)`,
+		agentID, agent.DefaultAssistantPrompt).Scan(&seeded)
+	return err == nil && seeded
 }

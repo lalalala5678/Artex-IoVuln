@@ -236,6 +236,216 @@ func TestOpenRemovesRetiredAuditAgent(t *testing.T) {
 	}
 }
 
+// TestOpenHandsAssetMapperBindingsToComponentMapper replays a RuoJi6 database that still
+// carries the built-in 资产梳理 agent (asset_mapper), which 组件梳理 (component_mapper)
+// replaced. Re-opening the database (seedBuiltins) must hand its tool bindings to the
+// successor IN PLACE — the successor takes over the retired key's slot, so the row equals
+// a freshly seeded one — before dropping the row with its cascading rows and its trigger.
+// Conversations stay as history, a second open is a no-op, and a user's own (non-builtin)
+// agent under the same key is left alone.
+func TestOpenHandsAssetMapperBindingsToComponentMapper(t *testing.T) {
+	dsn := testDSN(t)
+	d, err := Open(dsn)
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	const oldKey = "asset_mapper"
+	const handOver, present, custom, user = "retired_asset_mapper_handover", "retired_asset_mapper_present", "retired_asset_mapper_custom", "retired_asset_mapper_user"
+	const title = "retired asset mapper session"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM agents WHERE key=$1`, oldKey)
+		_, _ = d.Exec(`DELETE FROM agent_triggers WHERE agent_key=$1`, oldKey)
+		_, _ = d.Exec(`DELETE FROM tools WHERE key = ANY($1::text[])`, []string{handOver, present, custom, user})
+		_, _ = d.Exec(`DELETE FROM conversations WHERE title=$1`, title)
+	})
+
+	var agentID int64
+	if err := d.QueryRow(`INSERT INTO agents(key,name,role,builtin,enabled) VALUES($1,'资产梳理','assistant',true,true) RETURNING id`, oldKey).Scan(&agentID); err != nil {
+		t.Fatalf("seed retired agent: %v", err)
+	}
+	for _, q := range []string{
+		`INSERT INTO agent_prompts(agent_id,version,template_text) VALUES($1,1,'资产梳理提示词')`,
+		`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id) VALUES($1,'mcp',1)`,
+	} {
+		if _, err := d.Exec(q, agentID); err != nil {
+			t.Fatalf("seed cascading row: %v", err)
+		}
+	}
+	// Rows pointing at the agent by key without a foreign key:
+	//   handOver — the RuoJi6 default layout: the retired key sits between auto and pentest,
+	//              exactly where a freshly seeded row has the successor.
+	//   present  — the successor is already listed: the retired key is only removed.
+	//   custom   — a user's custom tool bound to the retired agent is handed over too.
+	//   user     — a user's own system-tool row that must not change.
+	for _, row := range []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO tools(key,system,description,agents) VALUES($1,true,'RuoJi6 描述','["planner","auto","asset_mapper","pentest"]'::jsonb)`, []any{handOver}},
+		{`INSERT INTO tools(key,system,description,agents) VALUES($1,true,'','["asset_mapper","component_mapper","auto"]'::jsonb)`, []any{present}},
+		{`INSERT INTO tools(key,system,description,agents) VALUES($1,true,'用户改过的描述','["my_agent"]'::jsonb)`, []any{user}},
+		{`INSERT INTO agent_triggers(agent_key) VALUES($1)`, []any{oldKey}},
+		{`INSERT INTO conversations(agent_key,title) VALUES($1,$2)`, []any{oldKey, title}},
+	} {
+		if _, err := d.Exec(row.q, row.args...); err != nil {
+			t.Fatalf("seed keyed row: %v", err)
+		}
+	}
+	if err := d.CreateCustomTool(&Tool{Key: custom, Kind: "command", Exec: json.RawMessage(`{"command":"echo"}`), Agents: []string{"my_agent", oldKey}}); err != nil {
+		t.Fatalf("seed custom tool: %v", err)
+	}
+	count := func(q string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := d.QueryRow(q, args...).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", q, err)
+		}
+		return n
+	}
+	bound := func(key string) string {
+		t.Helper()
+		var raw string
+		if err := d.QueryRow(`SELECT agents::text FROM tools WHERE key=$1`, key).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	if reopened, err := Open(dsn); err != nil {
+		t.Fatalf("reopen: %v", err)
+	} else {
+		_ = reopened.Close()
+	}
+	if count(`SELECT count(*) FROM agents WHERE key=$1 AND builtin`, oldKey) != 0 ||
+		count(`SELECT count(*) FROM agent_prompts WHERE agent_id=$1`, agentID) != 0 ||
+		count(`SELECT count(*) FROM agent_visibility WHERE agent_id=$1`, agentID) != 0 ||
+		count(`SELECT count(*) FROM agent_triggers WHERE agent_key=$1`, oldKey) != 0 {
+		t.Fatal("the retired built-in agent or its dependent rows are still there")
+	}
+	for key, want := range map[string]string{
+		handOver: `["planner", "auto", "component_mapper", "pentest"]`,
+		present:  `["component_mapper", "auto"]`,
+		custom:   `["my_agent", "component_mapper"]`,
+		user:     `["my_agent"]`,
+	} {
+		if got := bound(key); got != want {
+			t.Errorf("binding of %s = %s, want %s", key, got, want)
+		}
+	}
+	if row, _ := d.GetTool(custom); row.System || row.Kind != "command" || string(row.Exec) != `{"command": "echo"}` {
+		t.Errorf("the custom tool's own definition was modified: %+v", row)
+	}
+	if count(`SELECT count(*) FROM tools WHERE description='用户改过的描述' AND key=$1`, user) != 1 {
+		t.Error("an unrelated tool row was modified")
+	}
+	if count(`SELECT count(*) FROM conversations WHERE agent_key=$1 AND title=$2`, oldKey, title) != 1 {
+		t.Error("conversations of the retired agent must be kept")
+	}
+	if count(`SELECT count(*) FROM agents WHERE builtin`) != len(builtinAgents) {
+		t.Error("the other built-in agents must be left alone")
+	}
+	if reopened, err := Open(dsn); err != nil {
+		t.Fatalf("second reopen: %v", err)
+	} else {
+		_ = reopened.Close()
+	}
+	if bound(handOver) != `["planner", "auto", "component_mapper", "pentest"]` || count(`SELECT count(*) FROM agents WHERE key=$1`, oldKey) != 0 {
+		t.Fatal("second reopen must be a no-op")
+	}
+
+	// A user's own agent under the same key is not the retired built-in row: nothing is moved.
+	if _, err := d.Exec(`INSERT INTO agents(key,name,role,builtin,enabled) VALUES($1,'自定义','assistant',false,true)`, oldKey); err != nil {
+		t.Fatalf("seed custom agent: %v", err)
+	}
+	if _, err := d.Exec(`UPDATE tools SET agents=agents || to_jsonb($2::text) WHERE key=$1`, handOver, oldKey); err != nil {
+		t.Fatal(err)
+	}
+	if reopened, err := Open(dsn); err != nil {
+		t.Fatalf("third reopen: %v", err)
+	} else {
+		_ = reopened.Close()
+	}
+	if count(`SELECT count(*) FROM agents WHERE key=$1 AND NOT builtin`, oldKey) != 1 ||
+		bound(handOver) != `["planner", "auto", "component_mapper", "pentest", "asset_mapper"]` {
+		t.Fatal("a user's own agent under the same key must keep its row and binding")
+	}
+}
+
+// TestAddDefaultToolBindings covers the merged backfill's row-level rule: default keys are
+// only ever added, a row that becomes exactly the default set is stored in the default
+// order (so an earlier release's default row equals a freshly seeded one), a user's extra
+// keys stay, and nothing else about the row changes.
+func TestAddDefaultToolBindings(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	const (
+		oldDefault = "merged_default_bindings_old_default" // an earlier release's default: one key missing
+		extra      = "merged_default_bindings_extra"       // a user's agent added on top of a default
+		custom     = "merged_default_bindings_custom"      // a user's own tool
+	)
+	defaults := []string{"mainagent", "planner", "worker", "auto", "component_mapper", "pentest"}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM tools WHERE key = ANY($1::text[])`, []string{oldDefault, extra, custom})
+	})
+	for key, agents := range map[string]string{
+		oldDefault: `["mainagent", "planner", "worker", "auto", "pentest"]`,
+		extra:      `["mainagent", "my_agent", "auto"]`,
+	} {
+		if _, err := d.Exec(`INSERT INTO tools(key,system,description,schema,agents,enabled) VALUES($1,true,'用户描述','{"type":"object"}',$2::jsonb,false)`, key, agents); err != nil {
+			t.Fatalf("seed %s: %v", key, err)
+		}
+	}
+	if err := d.CreateCustomTool(&Tool{Key: custom, Kind: "command", Exec: json.RawMessage(`{"command":"echo"}`), Agents: []string{"my_agent"}}); err != nil {
+		t.Fatalf("seed custom tool: %v", err)
+	}
+
+	// An earlier release's default row: the missing key is added and the row is stored in the
+	// code's order; description, schema and the enabled flag are not this function's business.
+	added, err := d.AddDefaultToolBindings(oldDefault, defaults)
+	if err != nil || !added {
+		t.Fatalf("old default row: added=%v err=%v", added, err)
+	}
+	row, _ := d.GetTool(oldDefault)
+	if got, _ := json.Marshal(row.Agents); string(got) != `["mainagent","planner","worker","auto","component_mapper","pentest"]` ||
+		row.Description != "用户描述" || string(row.Schema) != `{"type": "object"}` || row.Enabled {
+		t.Fatalf("old default row after the backfill: %+v", row)
+	}
+
+	// A customized row keeps the user's key; the missing defaults are appended.
+	added, err = d.AddDefaultToolBindings(extra, defaults)
+	if err != nil || !added {
+		t.Fatalf("customized row: added=%v err=%v", added, err)
+	}
+	row, _ = d.GetTool(extra)
+	if got, _ := json.Marshal(row.Agents); string(got) != `["mainagent","my_agent","auto","planner","worker","component_mapper","pentest"]` {
+		t.Fatalf("customized row lost its own key or its order: %s", got)
+	}
+
+	// Rows that already have every default key, custom tools, unknown keys and empty default
+	// lists are left alone.
+	for _, tc := range []struct {
+		key      string
+		defaults []string
+	}{
+		{oldDefault, defaults},
+		{extra, defaults},
+		{custom, []string{"my_agent", "auto"}},
+		{"merged_default_bindings_unknown", defaults},
+		{extra, nil},
+	} {
+		if added, err := d.AddDefaultToolBindings(tc.key, tc.defaults); err != nil || added {
+			t.Errorf("%s: added=%v err=%v, want a no-op", tc.key, added, err)
+		}
+	}
+	if row, _ := d.GetTool(custom); row.System || len(row.Agents) != 1 || row.Agents[0] != "my_agent" || string(row.Exec) != `{"command": "echo"}` {
+		t.Fatalf("custom tool was modified: %+v", row)
+	}
+}
+
 // 两个上游各自留下、本版本不再写入的列（RuoJi6 的 components.extra / open_ports，ARTEX-IOT 的
 // findings.audit_result）在老库里是 NOT NULL。归档恢复用 json_populate_recordset 写行，缺键的列
 // 得到的是 NULL 而不是列默认值，所以每次 Open 重放 schema 时必须把这些列改成可空，且不丢老数据。

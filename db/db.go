@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os/exec"
 	"strings"
@@ -284,6 +285,12 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 	if err := d.removeRetiredBuiltinAgent("auditor"); err != nil {
 		return fmt.Errorf("cleanup retired agent auditor: %w", err)
 	}
+	// RuoJi6 侧的内置 agent「资产梳理」(asset_mapper) 已被「组件梳理」(component_mapper) 取代
+	// （决策 4B），新旧两套不并存：它名下的工具绑定先原地交给 component_mapper，再删行。行不存在
+	// 时什么也不做；排在服务端的绑定补齐之前，改名后的绑定才会被那一步按代码默认核对。
+	if err := d.retireBuiltinAgent("asset_mapper", "component_mapper"); err != nil {
+		return fmt.Errorf("retire agent asset_mapper: %w", err)
+	}
 	// Drop catalog entries for variables that were renamed, so the white-list no
 	// longer advertises a name templates can't resolve (EngagementTitle→Description).
 	// 'Now' 从各 agent 目录提升为全局 runtime 变量后,旧库里 goals 仍残留一条 'Now'
@@ -360,6 +367,16 @@ ON CONFLICT (name) DO NOTHING`, reaAvailable()); err != nil {
 // deleted, so a user's own agent under the same key keeps its bindings.
 // Conversations and the skill/tool usage ledgers keep their agent_key as history.
 func (d *DB) removeRetiredBuiltinAgent(key string) error {
+	return d.retireBuiltinAgent(key, "")
+}
+
+// retireBuiltinAgent is removeRetiredBuiltinAgent with an optional successor. When
+// successor is not empty, every tool binding that names the retired key is first
+// handed to the successor IN PLACE — the key takes over the retired key's slot in
+// the agents array — and only rows that already list the successor lose the retired
+// key. In place rather than appended: a freshly seeded row has the successor at
+// that slot, so an upgraded row ends up equal to it.
+func (d *DB) retireBuiltinAgent(key, successor string) error {
 	tx, err := d.Begin()
 	if err != nil {
 		return err
@@ -369,9 +386,19 @@ func (d *DB) removeRetiredBuiltinAgent(key string) error {
 	if err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err != nil {
+	n, err := res.RowsAffected()
+	if err != nil {
 		return err
-	} else if n > 0 {
+	}
+	if n > 0 {
+		if successor != "" {
+			if _, err := tx.Exec(`UPDATE tools
+SET agents = (SELECT jsonb_agg(CASE WHEN e.elem = to_jsonb($1::text) THEN to_jsonb($2::text) ELSE e.elem END ORDER BY e.ord)
+               FROM jsonb_array_elements(tools.agents) WITH ORDINALITY AS e(elem, ord))
+WHERE jsonb_typeof(agents) = 'array' AND agents ? $1 AND NOT (agents ? $2)`, key, successor); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(`UPDATE tools SET agents = agents - $1 WHERE agents ? $1`, key); err != nil {
 			return err
 		}
@@ -379,7 +406,17 @@ func (d *DB) removeRetiredBuiltinAgent(key string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if n > 0 {
+		if successor != "" {
+			log.Printf("[agents] 已移除下线的内置 agent %s，其工具绑定已交给 %s", key, successor)
+		} else {
+			log.Printf("[agents] 已移除下线的内置 agent %s", key)
+		}
+	}
+	return nil
 }
 
 // reaAvailable reports whether the `rea` executable (npm package rea-agents) can be
