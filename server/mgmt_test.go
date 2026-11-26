@@ -19,7 +19,11 @@ func TestMgmtAPI(t *testing.T) {
 		t.Skip("postgres unavailable — skipping management API test")
 	}
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	// 必须收尾：不取消 ctx、不关管理器的话，这个 Server 的日历调度器会一直每 5 秒在共享测试库上
+	// 跑一遍，把后面的测试（如 TestRemarksRoundTripPreservesExecutionState）刚造好的计划状态改掉。
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); _ = m.Close() })
+	s := New(ctx, m, td, td, td)
 	h := s.Handler()
 	tok, err := signJWT(s.jwtKey)
 	if err != nil {

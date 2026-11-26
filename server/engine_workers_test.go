@@ -23,7 +23,23 @@ type resizingCall struct {
 
 type resizingProvider struct{ calls chan resizingCall }
 
-func (p *resizingProvider) Complete(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+// isExperienceReminderTurn 报告本轮请求是否在追问经验。worker 正常收场时若本轮没写经验，
+// 先由 Stop 钩子注入一次 agent.ExperienceReminder，再在同一会话里追问 experienceAskLimit 次；
+// 每次都是把这句话作为最后一条 user 消息发给模型。
+func isExperienceReminderTurn(messages []llm.Message) bool {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == llm.RoleUser {
+			return strings.Contains(messages[i].Text(), agent.ExperienceReminder)
+		}
+	}
+	return false
+}
+
+func (p *resizingProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	// 收场后的「经验未写」追问不是新工作：立即答复且不进 calls，否则会被当成槽位又领了一条意图。
+	if isExperienceReminderTurn(req.Messages) {
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("fixture wrote no experience")}}, "end_turn", llm.Usage{}, nil
+	}
 	call := resizingCall{ctx: ctx, release: make(chan struct{})}
 	select {
 	case p.calls <- call:

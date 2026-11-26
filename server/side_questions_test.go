@@ -415,13 +415,26 @@ func TestSideTaskContextModelUnavailableIsDistinct(t *testing.T) {
 	}
 	id, _ := strconv.ParseInt(task.ID, 10, 64)
 	t.Cleanup(func() { _ = f.m.pg.DeleteTask(id) })
-	var profileID int64
-	var originalAPIKey string
-	if err := f.m.pg.QueryRow(`SELECT id, COALESCE(api_key, '') FROM llm_profiles WHERE is_default=true ORDER BY id LIMIT 1`).Scan(&profileID, &originalAPIKey); err != nil {
+	// 用例要的是「有默认配置、但配置不可用」。共享库里有没有默认配置取决于前面跑了哪些测试
+	// （上游是靠别的测试没清掉的行才跑通的），所以自己造一条并设为默认；测完删掉，
+	// 并把原先的默认配置恢复。
+	previous, err := f.m.pg.ActiveProfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileID, err := f.m.pg.SaveProfile(&db.LLMProfile{Name: "btw-unavailable-default", Format: "openai", BaseURL: "http://fixture.invalid", APIKey: "test-only", Model: "fixture", Streaming: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.m.pg.SetActiveProfile(profileID); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = f.m.pg.Exec(`UPDATE llm_profiles SET api_key=$1 WHERE id=$2`, originalAPIKey, profileID)
+		_, _ = f.m.pg.Exec(`UPDATE llm_profiles SET is_default=false WHERE id=$1`, profileID)
+		_ = f.m.pg.DeleteProfile(profileID)
+		if previous != nil {
+			_ = f.m.pg.SetActiveProfile(previous.ID)
+		}
 	})
 	if _, err := f.m.pg.Exec(`UPDATE llm_profiles SET api_key='' WHERE id=$1`, profileID); err != nil {
 		t.Fatal(err)

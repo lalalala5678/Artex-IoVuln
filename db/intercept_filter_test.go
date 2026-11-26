@@ -146,6 +146,11 @@ func TestInterceptApprovalFilters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The row is created "now"; give it the fixture date of the other rows so the
+	// combined search + date filter below can find it (the date range applies to created_at).
+	if _, err = d.Exec(`UPDATE intercept_pending SET created_at='2099-01-01' WHERE id=$1`, searchID); err != nil {
+		t.Fatal(err)
+	}
 	rows, total, err = d.ListTaskInterceptsPage(scope, 1, 20, InterceptApprovalFilter{Search: "example.test"})
 	if err != nil || total != 1 || len(rows) != 1 || rows[0].ID != searchID {
 		t.Fatalf("snapshot search total=%d rows=%d err=%v", total, len(rows), err)
@@ -163,5 +168,12 @@ func TestInterceptApprovalFilters(t *testing.T) {
 	})
 	if err != nil || total != 1 || len(rows) != 1 || rows[0].ID != searchID {
 		t.Fatalf("date search total=%d rows=%d err=%v", total, len(rows), err)
+	}
+	// The date range is ANDed with the search: a range outside the fixture date finds nothing.
+	rows, total, err = d.ListTaskInterceptsPage(scope, 1, 20, InterceptApprovalFilter{
+		Search: "example.test", CreatedFrom: "2098-12-31", CreatedTo: "2098-12-31",
+	})
+	if err != nil || total != 0 || len(rows) != 0 {
+		t.Fatalf("date range not applied to search: total=%d rows=%d err=%v", total, len(rows), err)
 	}
 }
