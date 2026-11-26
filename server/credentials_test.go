@@ -271,10 +271,11 @@ func TestCredentialTokenMatchesWithoutUsername(t *testing.T) {
 	}
 }
 
-// 组件没有主机维度：凭据内容与证据里都没有 URL 时，流量核对不再判 unavailable，而是
-// 不按主机收窄、直接按凭据原文检索已抓取流量。能推导出主机时仍按主机收窄——
-// TestCredentialProcessingFlowBindingAndScopes 里 other.local 那条不入选即为对照。
-func TestCredentialTrafficBindingWithoutHost(t *testing.T) {
+// 流量库是全局的，凭据流量核对只在能确定主机范围时进行：任务范围里的靶机（kind=device，含直接
+// 来源任务，与「流量」页签同一口径）加上凭据内容或证据里 URL 的主机。两者都没有时不核对、不猜测
+// 归属；有靶机时，同一凭据出现在范围外主机的流量里不入选。只按 URL 收窄的情形见
+// TestCredentialProcessingFlowBindingAndScopes。
+func TestCredentialTrafficBindingScope(t *testing.T) {
 	s, f, _ := trafficEvidenceServer(t)
 	finding, err := s.m.pg.GetFinding(f.FindingID)
 	if err != nil || finding == nil || finding.TaskID == nil {
@@ -285,29 +286,59 @@ func TestCredentialTrafficBindingWithoutHost(t *testing.T) {
 	defer s.m.pg.SetIntelligenceSettings(t.Context(), &oldRecord, &oldAgent, &oldBind)
 	on := true
 	_ = s.m.pg.SetIntelligenceSettings(t.Context(), &on, &on, &on)
-	seedServerEvidenceFlow(t, s, "credential-nohost-proof", []byte(`{"username":"qa-user","password":"qa-pass-321"}`))
-	seedServerEvidenceFlow(t, s, "credential-nohost-other", []byte(`{"username":"other-user","password":"qa-pass-321"}`))
-	// Direct fixture inserts bypass the capture writer's full-text indexing.
-	for _, id := range []string{"credential-nohost-proof", "credential-nohost-other"} {
-		if _, err = s.m.traffic.DB().Exec(`INSERT INTO ex_fts(rowid,content) SELECT rowid,? FROM exchanges WHERE id=?`, `{"username":"qa-user","password":"qa-pass-321"}`, id); err != nil {
+	const deviceCredential = `{"username":"dev-user","password":"qa-pass-321"}`
+	// Both captures carry the same password; only the one on the task's target device has the
+	// device credential itself.
+	for _, flow := range []struct{ id, host, body string }{
+		{"credential-device-proof", "192.0.2.10", deviceCredential},
+		{"credential-foreign", "198.51.100.7", `{"username":"foreign-user","password":"qa-pass-321"}`},
+	} {
+		seedServerEvidenceFlow(t, s, flow.id, []byte(flow.body))
+		if _, err = s.m.traffic.DB().Exec(`UPDATE exchanges SET host=?,url=? WHERE id=?`, flow.host, "http://"+flow.host+"/", flow.id); err != nil {
+			t.Fatal(err)
+		}
+		// Direct fixture inserts bypass the capture writer's full-text indexing.
+		if _, err = s.m.traffic.DB().Exec(`INSERT INTO ex_fts(rowid,content) SELECT rowid,? FROM exchanges WHERE id=?`, flow.body, flow.id); err != nil {
 			t.Fatal(err)
 		}
 	}
-	item, err := s.m.pg.RecordIntelligence(t.Context(), taskID, 0, "fixture", db.IntelligenceInput{Kind: "credential", Title: "no host fixture", Content: `{"username":"qa-user","password":"qa-pass-321"}`, Evidence: "本地文件里的配置，没有任何地址", Confidence: "observed"})
-	if err != nil {
+	// Each call records a credential of its own (records are deduplicated by task, kind and content).
+	record := func(content, evidence string) *db.Intelligence {
+		t.Helper()
+		item, err := s.m.pg.RecordIntelligence(t.Context(), taskID, 0, "fixture", db.IntelligenceInput{Kind: "credential", Title: "scope fixture", Content: content, Evidence: evidence, Confidence: "observed"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		job, err := s.m.pg.ClaimCredentialJob(t.Context(), true, taskID)
+		if err != nil || job == nil || job.ID != item.ID {
+			t.Fatalf("no job for the new credential: %+v %v", job, err)
+		}
+		s.processCredentialJob(t.Context(), job)
+		got, err := s.m.pg.GetIntelligence(t.Context(), item.ID)
+		if err != nil || got.Credentials.State != "ready" {
+			t.Fatalf("credential was not analysed: %+v %v", got, err)
+		}
+		return got
+	}
+
+	// No target device and no URL: nothing is checked, although the password is in the store.
+	got := record(deviceCredential, "本地文件里的配置，没有任何地址")
+	if hosts, err := s.credentialHosts(got); err != nil || len(hosts) != 0 {
+		t.Fatalf("fixture unexpectedly yields a host: %v %v", hosts, err)
+	}
+	if got.Credentials.TrafficState != "unavailable" || len(got.Credentials.Traffic) != 0 || !strings.Contains(got.Credentials.TrafficNote, "没有可核对的关联靶机或 URL") {
+		t.Fatalf("a credential without a target device or URL was bound to arbitrary traffic: %+v", got.Credentials)
+	}
+
+	// The task registers a target device: only the traffic to that device is checked.
+	if _, err = s.m.pg.Components().AddAgentScope(taskID, "device", "192.0.2.10 head unit", "test", "manual"); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.credentialHosts(item)) != 0 {
-		t.Fatal("fixture unexpectedly yields a host")
-	}
-	job, err := s.m.pg.ClaimCredentialJob(t.Context(), true, taskID)
-	if err != nil || job == nil {
-		t.Fatal(err)
-	}
-	s.processCredentialJob(t.Context(), job)
-	got, _ := s.m.pg.GetIntelligence(t.Context(), item.ID)
-	if got.Credentials.TrafficState != "ready" || len(got.Credentials.Traffic) != 1 || got.Credentials.Traffic[0].ID != "credential-nohost-proof" || !strings.Contains(got.Credentials.TrafficNote, "没有可核对的 URL") {
-		t.Fatalf("binding without host: %+v", got.Credentials)
+	// Same password, another username: a record of its own.
+	got = record(`{"username":"dev-user","password":"qa-pass-321","source":"device"}`, "本地文件里的配置，没有任何地址")
+	if got.Credentials.TrafficState != "ready" || len(got.Credentials.Traffic) != 1 || got.Credentials.Traffic[0].ID != "credential-device-proof" ||
+		!strings.Contains(got.Credentials.TrafficNote, "任务靶机") {
+		t.Fatalf("binding by the task's target device: %+v", got.Credentials)
 	}
 }
 

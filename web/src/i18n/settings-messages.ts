@@ -401,8 +401,8 @@ export const settingsMessages = {
   ],
   "settings.bindTraffic": ["绑定流量", "Bind traffic"],
   "settings.bindTrafficHelp": [
-    "默认关闭，仅在 Agent 开关开启时可用。核对已抓取流量中的组件与凭据，关联真实请求或响应并保存匹配片段；不主动登录，也不把匹配流量视为验证成功。关闭 Agent 时同时停用，已有绑定保留。",
-    "Disabled by default and available only when the Agent is enabled. Match components and credentials to captured traffic, link real requests or responses, and save matching excerpts. This does not sign in or treat matching traffic as successful verification. Disabling the Agent also disables this; existing bindings remain.",
+    "默认关闭，仅在 Agent 开关开启时可用。在任务登记的靶机和凭据里 URL 的主机范围内，核对已抓取流量中的凭据，关联真实请求或响应并保存匹配片段；两者都没有时不核对。不主动登录，也不把匹配流量视为验证成功。关闭 Agent 时同时停用，已有绑定保留。",
+    "Disabled by default and available only when the Agent is enabled. Within the hosts of the task's target devices and of URLs quoted in the credential, match credentials to captured traffic, link real requests or responses, and save matching excerpts. Nothing is checked when there is neither. This does not sign in or treat matching traffic as successful verification. Disabling the Agent also disables this; existing bindings remain.",
   ],
   "settings.webSearch": ["网络搜索", "Web search"],
   "settings.searchOn": [

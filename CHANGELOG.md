@@ -41,7 +41,7 @@
 ### 变更
 
 - **组件模型贯穿全仓库**（ARTEX-IOT 的改动，这次也落到 RuoJi6 的功能上）：网络资产模块由组件模块取代——`assets` 表 / `AssetStore` / `list_assets` / `insert_assets` 换成 `components` 表 / `ComponentStore` / `list_components` / `insert_components`，`FindingComponent` 与 `component_ids` 取代原来的资产关联。RuoJi6 的漏洞案例、任务情报和任务级共享开关相应改挂组件：案例载荷里的 `assets` → `components`、`asset_count` → `component_count`；任务情报 `asset_ids` → `component_ids`，`GET /api/assets/{id}/intelligence…` → `GET /api/components/{id}/intelligence…`；API 客户端 scope `"assets"` → `"components"`。
-- **任务情报与凭据处理**（挂到组件）：凭据流量绑定在能从凭据内容或证据里推导出 URL 时按主机收窄；推导不出主机时不再放弃核对，改为按凭据原文在不限主机的已抓取流量中检索。
+- **任务情报与凭据处理**（挂到组件）：凭据流量绑定按主机收窄——任务范围里的靶机 IP（含直接来源任务，与「流量」页签同一口径）加上凭据内容或证据里 URL 的主机；两者都没有时不核对流量归属，因为流量库是全局的，不猜测。
 - **任务详情「流量」页签按靶机 IP 筛选**：`GET /api/traffic?task_id=…` 与 `GET /api/traffic/hosts?task_id=…` 改为按任务范围里目标设备（`device`）的 IP 过滤，含直接来源任务。
 - **发布流水线**：采用 RuoJi6 的 Release 工作流——五平台构建并附 ZIP 与 `SHA256SUMS`、原生 amd64 / arm64 镜像构建与启动冒烟测试、Docker Hub 推送、GitHub Release；去掉其中的演示站部署。
 - **产品名与版本**：名称定为 Artex-IoVuln，版本号从 0.3.17 起；二进制名 `artex` 与 Go module 路径不变。

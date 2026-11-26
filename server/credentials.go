@@ -214,10 +214,12 @@ func intPtr(v int) *int { return &v }
 var credentialURLs = regexp.MustCompile(`https?://[^\s<>"'，；）)]+`)
 var credentialTrafficIDs = regexp.MustCompile(`\b[0-9]{8,}-[0-9]{3,}\b`)
 
-// credentialHosts collects the hosts of URLs quoted in the credential content and
-// evidence. Components have no host dimension, so linked components do not
-// contribute a host scope.
-func (s *Server) credentialHosts(item *db.Intelligence) map[string]bool {
+// credentialHosts collects the hosts whose captured traffic may be checked for a credential:
+// the target devices the task and its direct source tasks registered (the scope of the task's
+// traffic tab) and the hosts of URLs quoted in the credential content and evidence. Components
+// have no host dimension, so linked components do not contribute a host. The traffic store is
+// global: with neither of the two nothing is checked, rather than guessing a host.
+func (s *Server) credentialHosts(item *db.Intelligence) (map[string]bool, error) {
 	hosts := map[string]bool{}
 	add := func(raw string, children bool) {
 		raw = strings.TrimSpace(raw)
@@ -233,10 +235,19 @@ func (s *Server) credentialHosts(item *db.Intelligence) map[string]bool {
 			hosts[host] = hosts[host] || children
 		}
 	}
+	devices, err := s.m.pg.TaskTrafficHosts(item.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	for _, host := range devices {
+		if host != "" {
+			hosts[host] = hosts[host] || false
+		}
+	}
 	for _, raw := range credentialURLs.FindAllString(item.Content+"\n"+item.Evidence, 16) {
 		add(raw, false)
 	}
-	return hosts
+	return hosts, nil
 }
 func matchesCredentialHost(raw string, hosts map[string]bool) bool {
 	u, err := url.Parse(raw)
@@ -301,9 +312,14 @@ func (s *Server) matchCredentialTraffic(ctx context.Context, item *db.Intelligen
 	if s.m.traffic == nil {
 		return bound, "unavailable", "未启用流量采集或没有可用的流量存储"
 	}
-	// 组件没有主机维度，凭据内容与证据里再没有 URL 时就推导不出主机。这时不放弃核对：
-	// 改为不按主机收窄，直接按凭据原文检索已抓取流量（能推导出主机时仍按主机收窄）。
-	hosts := s.credentialHosts(item)
+	// 流量库是全局的：核对范围是任务的靶机和凭据里 URL 的主机，两者都没有时不猜测归属。
+	hosts, err := s.credentialHosts(item)
+	if err != nil {
+		return bound, "error", "读取任务靶机失败，未核对流量；可手动重试"
+	}
+	if len(hosts) == 0 {
+		return bound, "unavailable", "没有可核对的关联靶机或 URL，未猜测流量归属"
+	}
 	seen := map[string]bool{}
 	inspected, queries := 0, 0
 	inspect := func(id string) {
@@ -349,34 +365,31 @@ func (s *Server) matchCredentialTraffic(ctx context.Context, item *db.Intelligen
 	for _, id := range credentialTrafficIDs.FindAllString(item.Evidence, 8) {
 		inspect(id)
 	}
-	names := make([]string, 0, len(hosts))
-	for host := range hosts {
-		names = append(names, host)
+	// 每条凭据原文只查一次，候选主机一次给全：hostScopeClause 按主机精确匹配（带不带端口
+	// 都算），不像流量页的主机框那样按子串匹配。
+	scope := make([]string, 0, len(hosts))
+	for host, children := range hosts {
+		if children {
+			host = "*." + host
+		}
+		scope = append(scope, host)
 	}
-	sort.Strings(names)
-	if len(names) > 8 {
-		names = names[:8]
-	}
-	if len(names) == 0 {
-		names = []string{""} // 没有主机可核对：Host 留空 = 不按主机收窄
+	sort.Strings(scope)
+	if len(scope) > 64 {
+		scope = scope[:64]
 	}
 	for _, a := range accounts {
 		for _, secret := range []string{a.Token, a.Cookie, a.Password} {
-			if len(secret) < 6 {
+			if len(secret) < 6 || queries >= 24 || len(bound) >= 12 || ctx.Err() != nil {
 				continue
 			}
-			for _, host := range names {
-				if queries >= 24 || len(bound) >= 12 || ctx.Err() != nil {
-					break
-				}
-				queries++
-				rows, _, err := s.m.traffic.Page(traffic.PageQuery{Host: host, Body: secret, RespMin: -1, RespMax: -1}, 0, 4)
-				if err != nil {
-					continue
-				}
-				for _, row := range rows {
-					inspect(row.ID)
-				}
+			queries++
+			rows, _, err := s.m.traffic.Page(traffic.PageQuery{Hosts: scope, Body: secret, RespMin: -1, RespMax: -1}, 0, 8)
+			if err != nil {
+				continue
+			}
+			for _, row := range rows {
+				inspect(row.ID)
 			}
 		}
 	}
@@ -386,10 +399,7 @@ func (s *Server) matchCredentialTraffic(ctx context.Context, item *db.Intelligen
 	if len(bound) == 0 {
 		return bound, "none", "未找到包含匹配凭据的已抓取流量；不会据此改变凭据验证状态"
 	}
-	if len(hosts) == 0 {
-		return bound, "ready", "没有可核对的 URL，已按凭据原文在不限主机的已抓取流量中检索；保存流量引用与片段，原始流量删除后仍可查看片段"
-	}
-	return bound, "ready", "已核对来源 URL 域名及凭据原文；保存流量引用与片段，原始流量删除后仍可查看片段"
+	return bound, "ready", "已核对关联主机（任务靶机与凭据里的 URL）及凭据原文；保存流量引用与片段，原始流量删除后仍可查看片段"
 }
 
 func (s *Server) retryCredentials(w http.ResponseWriter, r *http.Request) {
