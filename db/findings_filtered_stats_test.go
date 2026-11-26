@@ -18,9 +18,9 @@ func TestFilteredFindingStatsMatchesList(t *testing.T) {
 	if _, err := d.Exec(`UPDATE findings SET name='needle' WHERE id=$1`, ids[1]); err != nil {
 		t.Fatal(err)
 	}
-	asset := seedTreeAsset(t, d, "root_domain", map[string]any{"domain": "issue125.example", "root_domain": "issue125.example"})
-	t.Cleanup(func() { d.Exec(`DELETE FROM assets WHERE id=$1`, asset) })
-	if _, err := d.Exec(`UPDATE findings SET asset_ids=$2::jsonb WHERE id=$1`, ids[1], fmt.Sprintf("[%d]", asset)); err != nil {
+	component := seedCaseComponent(t, d, "issue125.example")
+	t.Cleanup(func() { _, _ = d.Components().DeleteByIDs([]int64{component}) })
+	if _, err := d.Exec(`UPDATE findings SET component_ids=$2::jsonb WHERE id=$1`, ids[1], fmt.Sprintf("[%d]", component)); err != nil {
 		t.Fatal(err)
 	}
 	base := FindingFilter{TaskID: fmt.Sprint(task.ID)}
@@ -36,8 +36,8 @@ func TestFilteredFindingStatsMatchesList(t *testing.T) {
 		{"class", FindingFilter{TaskID: base.TaskID, VulnClass: "IDOR"}, 4, 2, 1, 2, 1},
 		{"dates", FindingFilter{TaskID: base.TaskID, From: "2026-10-26T00:00:00Z", To: "2026-10-27T23:59:59Z"}, 2, 1, 0, 1, 1},
 		{"combined", FindingFilter{TaskID: base.TaskID, Severity: "high", Status: FindingPending, Query: "needle", VulnClass: "IDOR", From: "2026-10-26T00:00:00Z"}, 1, 1, 0, 1, 0},
-		{"asset", FindingFilter{TaskID: base.TaskID, AssetScope: fmt.Sprintf("a:%d", asset)}, 1, 1, 0, 1, 0},
-		{"unassigned asset", FindingFilter{TaskID: base.TaskID, AssetScope: FindingUnassignedAsset}, 3, 2, 1, 1, 1},
+		{"component", FindingFilter{TaskID: base.TaskID, ComponentScope: fmt.Sprintf("a:%d", component)}, 1, 1, 0, 1, 0},
+		{"unassigned component", FindingFilter{TaskID: base.TaskID, ComponentScope: "__none__"}, 3, 2, 1, 1, 1},
 		{"empty", FindingFilter{TaskID: base.TaskID, Query: "no matching finding"}, 0, 0, 0, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

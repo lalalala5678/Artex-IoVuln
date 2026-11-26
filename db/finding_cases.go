@@ -819,15 +819,15 @@ func (d *DB) FindingCaseCandidates(fid int64, page, size int, scope ...[]int64) 
 	if size < 1 || size > 100 {
 		size = 20
 	}
-	assets, _ := json.Marshal(f.AssetIDs)
-	if f.AssetIDs == nil {
-		assets = []byte("[]")
+	components, _ := json.Marshal(f.ComponentIDs)
+	if f.ComponentIDs == nil {
+		components = []byte("[]")
 	}
-	// Type/asset/name only retrieve candidates; the Reporter must still prove the root cause.
+	// Type/component/name only retrieve candidates; the Reporter must still prove the root cause.
 	where := ` WHERE f.task_id=$1 AND f.id<>$2 AND NOT EXISTS(SELECT 1 FROM finding_case_blocks b WHERE b.left_id=LEAST(f.id,$2::bigint) AND b.right_id=GREATEST(f.id,$2::bigint))
       AND ((trim($3::text)<>'' AND lower(f.vulnclass)=lower($3)) OR (trim($4::text)<>'' AND lower(f.name)=lower($4))
-        OR EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(NULLIF(f.asset_ids,'null'::jsonb),'[]'::jsonb)) a WHERE a.value IN(SELECT value FROM jsonb_array_elements($5::jsonb))))`
-	args := []any{*f.TaskID, fid, f.VulnClass, f.Name, string(assets)}
+        OR EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(NULLIF(f.component_ids,'null'::jsonb),'[]'::jsonb)) a WHERE a.value IN(SELECT value FROM jsonb_array_elements($5::jsonb))))`
+	args := []any{*f.TaskID, fid, f.VulnClass, f.Name, string(components)}
 	if len(scope) > 0 {
 		raw, err := json.Marshal(scope[0])
 		if err != nil {
@@ -837,17 +837,17 @@ func (d *DB) FindingCaseCandidates(fid int64, page, size int, scope ...[]int64) 
 		args = append(args, string(raw))
 	}
 	classHit := `(trim(f.vulnclass)<>'' AND lower(f.vulnclass)=lower($3))`
-	assetHit := `EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(NULLIF(f.asset_ids,'null'::jsonb),'[]'::jsonb)) a WHERE a.value IN (SELECT value FROM jsonb_array_elements($5::jsonb)))`
+	componentHit := `EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(NULLIF(f.component_ids,'null'::jsonb),'[]'::jsonb)) a WHERE a.value IN (SELECT value FROM jsonb_array_elements($5::jsonb)))`
 	nameHit := `(trim(f.name)<>'' AND lower(f.name)=lower($4))`
-	scoreExpr := fmt.Sprintf(`(CASE WHEN %s THEN 2 ELSE 0 END + CASE WHEN %s THEN 2 ELSE 0 END + CASE WHEN %s THEN 1 ELSE 0 END + CASE WHEN (%s AND %s) THEN 3 ELSE 0 END)`, classHit, assetHit, nameHit, classHit, assetHit)
-	strongExpr := fmt.Sprintf(`(%s AND %s)`, classHit, assetHit)
-	base := `WITH candidates AS (SELECT f.id,f.name,f.vulnclass,f.severity,left(f.summary,400) AS summary,f.asset_ids,
+	scoreExpr := fmt.Sprintf(`(CASE WHEN %s THEN 2 ELSE 0 END + CASE WHEN %s THEN 2 ELSE 0 END + CASE WHEN %s THEN 1 ELSE 0 END + CASE WHEN (%s AND %s) THEN 3 ELSE 0 END)`, classHit, componentHit, nameHit, classHit, componentHit)
+	strongExpr := fmt.Sprintf(`(%s AND %s)`, classHit, componentHit)
+	base := `WITH candidates AS (SELECT f.id,f.name,f.vulnclass,f.severity,left(f.summary,400) AS summary,f.component_ids,
         COALESCE(m.case_id,0) AS case_id,
         ` + scoreExpr + ` AS score,
         ` + strongExpr + ` AS strong,
         ARRAY_REMOVE(ARRAY[
             CASE WHEN ` + classHit + ` THEN '同漏洞类型' END,
-            CASE WHEN ` + assetHit + ` THEN '资产重叠' END,
+            CASE WHEN ` + componentHit + ` THEN '组件重叠' END,
             CASE WHEN ` + nameHit + ` THEN '同名称' END
         ]::text[], NULL) AS hit_reasons
         FROM findings f LEFT JOIN finding_case_members m ON m.finding_id=f.id` + where + `)`
@@ -856,7 +856,7 @@ func (d *DB) FindingCaseCandidates(fid int64, page, size int, scope ...[]int64) 
 		return nil, 0, 0, err
 	}
 	args = append(args, size, (page-1)*size)
-	rows, err := d.Query(base+fmt.Sprintf(` SELECT id,name,vulnclass,severity,summary,asset_ids,case_id,score,strong,to_json(hit_reasons)
+	rows, err := d.Query(base+fmt.Sprintf(` SELECT id,name,vulnclass,severity,summary,component_ids,case_id,score,strong,to_json(hit_reasons)
         FROM candidates ORDER BY score DESC,id DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
 	if err != nil {
 		return nil, 0, 0, err
@@ -866,10 +866,10 @@ func (d *DB) FindingCaseCandidates(fid int64, page, size int, scope ...[]int64) 
 	for rows.Next() {
 		var id, cid, score int64
 		var name, class, severity, summary string
-		var assetIDs json.RawMessage
+		var componentIDs json.RawMessage
 		var strong bool
 		var hitReasonsRaw json.RawMessage
-		if err := rows.Scan(&id, &name, &class, &severity, &summary, &assetIDs, &cid, &score, &strong, &hitReasonsRaw); err != nil {
+		if err := rows.Scan(&id, &name, &class, &severity, &summary, &componentIDs, &cid, &score, &strong, &hitReasonsRaw); err != nil {
 			return nil, 0, 0, err
 		}
 		var hitReasons []string
@@ -880,7 +880,7 @@ func (d *DB) FindingCaseCandidates(fid int64, page, size int, scope ...[]int64) 
 		if strong {
 			tier = "strong"
 		}
-		out = append(out, map[string]any{"finding_id": strconv.FormatInt(id, 10), "name": name, "vulnclass": class, "severity": severity, "summary": summary, "asset_ids": assetIDs, "case_id": strconv.FormatInt(cid, 10), "score": int(score), "hit_reasons": hitReasons, "tier": tier})
+		out = append(out, map[string]any{"finding_id": strconv.FormatInt(id, 10), "name": name, "vulnclass": class, "severity": severity, "summary": summary, "component_ids": componentIDs, "case_id": strconv.FormatInt(cid, 10), "score": int(score), "hit_reasons": hitReasons, "tier": tier})
 	}
 	return out, total, strongTotal, rows.Err()
 }
@@ -935,8 +935,8 @@ func (d *DB) FindingCaseSummary(id int64, originalRow ...bool) (*DBFinding, erro
 type FindingCaseListContext struct {
 	TaskName        string
 	TaskDescription string
-	AssetIDs        []int64
-	AssetCount      int
+	ComponentIDs    []int64
+	ComponentCount  int
 	LastFoundAt     time.Time
 }
 
@@ -953,10 +953,10 @@ func (d *DB) FindingCaseListContexts(ids []int64) (map[int64]FindingCaseListCont
     COALESCE((SELECT MAX(f.created_at) FROM finding_case_members m JOIN findings f ON f.id=m.finding_id WHERE m.case_id=c.id),c.created_at),
     COALESCE((SELECT jsonb_agg(v.id ORDER BY v.id) FROM (
         SELECT DISTINCT a.id FROM finding_case_members m JOIN findings f ON f.id=m.finding_id
-        CROSS JOIN LATERAL jsonb_array_elements_text(f.asset_ids) e(v) JOIN assets a ON a.id=e.v::bigint
+        CROSS JOIN LATERAL jsonb_array_elements_text(f.component_ids) e(v) JOIN components a ON a.id=e.v::bigint
         WHERE m.case_id=c.id ORDER BY a.id LIMIT 4) v),'[]'::jsonb),
     (SELECT COUNT(DISTINCT a.id) FROM finding_case_members m JOIN findings f ON f.id=m.finding_id
-        CROSS JOIN LATERAL jsonb_array_elements_text(f.asset_ids) e(v) JOIN assets a ON a.id=e.v::bigint WHERE m.case_id=c.id)
+        CROSS JOIN LATERAL jsonb_array_elements_text(f.component_ids) e(v) JOIN components a ON a.id=e.v::bigint WHERE m.case_id=c.id)
     FROM finding_cases c LEFT JOIN tasks t ON t.id=c.task_id
     WHERE c.id IN (SELECT jsonb_array_elements_text($1::jsonb)::bigint)`, string(raw))
 	if err != nil {
@@ -966,11 +966,11 @@ func (d *DB) FindingCaseListContexts(ids []int64) (map[int64]FindingCaseListCont
 	for rows.Next() {
 		var id int64
 		var c FindingCaseListContext
-		var assets []byte
-		if err := rows.Scan(&id, &c.TaskName, &c.TaskDescription, &c.LastFoundAt, &assets, &c.AssetCount); err != nil {
+		var components []byte
+		if err := rows.Scan(&id, &c.TaskName, &c.TaskDescription, &c.LastFoundAt, &components, &c.ComponentCount); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(assets, &c.AssetIDs); err != nil {
+		if err := json.Unmarshal(components, &c.ComponentIDs); err != nil {
 			return nil, err
 		}
 		result[id] = c

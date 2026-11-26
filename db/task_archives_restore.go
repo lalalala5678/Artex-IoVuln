@@ -122,7 +122,7 @@ AND NOT EXISTS (
 	if _, err := tx.Exec(`UPDATE tasks SET
  name='',remark='',category_id=NULL,description='',goal='',paused=true,queued=false,queued_at=NULL,queue_mode='',
  llm_profile_id=NULL,active_llm_profile_id=NULL,llm_chain_revision=llm_chain_revision+1,
- company_id=NULL,parent_ref=NULL,timeout_seconds=0,coverage_enabled=true,share_global_assets=false,worker_count=0,pinned_at=NULL,
+ company_id=NULL,parent_ref=NULL,timeout_seconds=0,coverage_enabled=true,share_global_components=false,worker_count=0,pinned_at=NULL,
  no_result_seconds=0,no_result_min_findings=1,no_result_min_severity='',no_result_base_seconds=0,no_result_checked_at=NULL,stop_reason='',
  first_run_at=NULL,deadline_at=NULL,archived_at=now(),deleted_at=now()
 WHERE id=$1`, taskID); err != nil {
@@ -313,6 +313,18 @@ WHERE current.id=$1 AND archived.id=$1`, expID, string(firstArchiveRow(raw)))
 }
 
 func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) error {
+	// RuoJi6 归档早于列改名，快照里的键是 share_global_assets：按同一个开关恢复，不让
+	// 升级前归档的任务恢复后悄悄变成「不共享」。两种键都有时以新键为准。
+	if _, current := row["share_global_components"]; !current {
+		if legacy, ok := row["share_global_assets"]; ok {
+			copied := make(map[string]any, len(row)+1)
+			for k, v := range row {
+				copied[k] = v
+			}
+			copied["share_global_components"] = legacy
+			row = copied
+		}
+	}
 	raw, err := json.Marshal(row)
 	if err != nil {
 		return err
@@ -328,7 +340,7 @@ func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) er
  no_result_min_severity=COALESCE(archived.no_result_min_severity,''),
  no_result_base_seconds=COALESCE(archived.no_result_base_seconds,0),
  no_result_checked_at=archived.no_result_checked_at,stop_reason=COALESCE(archived.stop_reason,''),
- coverage_enabled=archived.coverage_enabled,share_global_assets=COALESCE(archived.share_global_assets,false),worker_count=COALESCE(archived.worker_count,0),pinned_at=archived.pinned_at,first_run_at=archived.first_run_at,
+ coverage_enabled=archived.coverage_enabled,share_global_components=COALESCE(archived.share_global_components,false),worker_count=COALESCE(archived.worker_count,0),pinned_at=archived.pinned_at,first_run_at=archived.first_run_at,
  deadline_at=CASE WHEN archived.paused AND $3>0 THEN now()+make_interval(secs=>$3::double precision)
                   ELSE archived.deadline_at END,
  deleted_at=NULL,archived_at=NULL,completed_at=archived.completed_at,

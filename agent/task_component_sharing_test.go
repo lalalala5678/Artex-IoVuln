@@ -9,7 +9,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-func TestTaskAssetSharingLiveToolPolicy(t *testing.T) {
+func TestTaskComponentSharingLiveToolPolicy(t *testing.T) {
 	d := testDB(t)
 	defer d.Close()
 	task, err := d.CreateTask("tool sharing", "goal", nil, 0, 0)
@@ -17,40 +17,42 @@ func TestTaskAssetSharingLiveToolPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.DeleteTask(task.ID)
-	assets := d.Assets()
+	components := d.Components()
 	company, _, err := d.Companies().UpsertCompany(fmt.Sprintf("sharing-tool-%d", task.ID), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer d.Companies().DeleteCompany(company)
-	foreign, err := assets.UpsertRootDomain(db.UpsertRootDomainReq{Domain: fmt.Sprintf("sharing-tool-%d.invalid", task.ID)})
-	if err != nil {
-		t.Fatal(err)
+	name := fmt.Sprintf("sharing-tool-%d.web", task.ID)
+	_, _, created, err := components.UpsertComponents(nil, []db.ComponentInput{{Type: "web", Name: name}})
+	if err != nil || len(created) != 1 {
+		t.Fatalf("seed component %s: %v %v", name, created, err)
 	}
-	defer assets.DeleteByIDs([]int64{foreign})
-	if _, err = d.Exec(`UPDATE assets SET company_id=$2 WHERE id=$1`, foreign, company); err != nil {
+	foreign := created[0]
+	defer components.DeleteByIDs([]int64{foreign})
+	if _, err = d.Exec(`UPDATE components SET company_id=$2 WHERE id=$1`, foreign, company); err != nil {
 		t.Fatal(err)
 	}
 	tools := NewToolSet(d.Exploration(task.ExplorationID), "planner")
 	tools.SetTaskID(task.ID)
-	tools.SetAssetStore(assets, d.Companies())
+	tools.SetComponentStore(components, d.Companies())
 	idJSON, _ := json.Marshal(foreign)
-	intent := intentItem{Summary: "reference foreign target", AssetIDs: []json.RawMessage{idJSON, idJSON}}
+	intent := intentItem{Summary: "reference foreign target", ComponentIDs: []json.RawMessage{idJSON, idJSON}}
 	if _, err := tools.addOneIntent(intent); err == nil {
 		t.Fatal("foreign intent should fail while sharing off")
 	}
 	query := fmt.Sprintf(`{"id":%d}`, foreign)
-	if got := callReadJSON(t, tools.listAssets(), query); strings.Contains(fmt.Sprint(got), fmt.Sprintf("sharing-tool-%d.invalid", task.ID)) {
-		t.Fatalf("foreign asset leaked: %v", got)
+	if got := callReadJSON(t, tools.listComponents(), query); strings.Contains(fmt.Sprint(got), name) {
+		t.Fatalf("foreign component leaked: %v", got)
 	}
 	for _, enabled := range []bool{true, false} {
-		if _, err := d.UpdateTask(task.ID, db.TaskPatch{ShareGlobalAssets: &enabled}); err != nil {
+		if _, err := d.UpdateTask(task.ID, db.TaskPatch{ShareGlobalComponents: &enabled}); err != nil {
 			t.Fatal(err)
 		}
-		got := callReadJSON(t, tools.listAssets(), query)
-		visible := strings.Contains(fmt.Sprint(got), fmt.Sprintf("sharing-tool-%d.invalid", task.ID))
+		got := callReadJSON(t, tools.listComponents(), query)
+		visible := strings.Contains(fmt.Sprint(got), name)
 		if visible != enabled {
-			t.Fatalf("live list_assets enabled=%v result=%v", enabled, got)
+			t.Fatalf("live list_components enabled=%v result=%v", enabled, got)
 		}
 		companies, err := d.Companies().ListCompaniesForTask(task.ID)
 		if err != nil {
@@ -67,7 +69,7 @@ func TestTaskAssetSharingLiveToolPolicy(t *testing.T) {
 		}
 	}
 	enabled := true
-	if _, err := d.UpdateTask(task.ID, db.TaskPatch{ShareGlobalAssets: &enabled}); err != nil {
+	if _, err := d.UpdateTask(task.ID, db.TaskPatch{ShareGlobalComponents: &enabled}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tools.addOneIntent(intent); err != nil {

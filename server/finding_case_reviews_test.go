@@ -19,7 +19,7 @@ func TestFindingCaseReviewTaskMessagePolicy(t *testing.T) {
 		"缺少确认共同根因的关键证据",
 		"一个覆盖2..20条同任务疑似成员的分组",
 		"不要拆成两两建议",
-		"仅类型或资产相同不足以建议",
+		"仅类型或组件相同不足以建议",
 		"没有具体共同点时保持 independent",
 		"不同代码路径时可判 independent",
 		"尽力更新统一报告",

@@ -301,10 +301,9 @@ func (s *Server) matchCredentialTraffic(ctx context.Context, item *db.Intelligen
 	if s.m.traffic == nil {
 		return bound, "unavailable", "未启用流量采集或没有可用的流量存储"
 	}
+	// 组件没有主机维度，凭据内容与证据里再没有 URL 时就推导不出主机。这时不放弃核对：
+	// 改为不按主机收窄，直接按凭据原文检索已抓取流量（能推导出主机时仍按主机收窄）。
 	hosts := s.credentialHosts(item)
-	if len(hosts) == 0 {
-		return bound, "unavailable", "没有可核对的 URL，未猜测流量归属"
-	}
 	seen := map[string]bool{}
 	inspected, queries := 0, 0
 	inspect := func(id string) {
@@ -315,7 +314,7 @@ func (s *Server) matchCredentialTraffic(ctx context.Context, item *db.Intelligen
 		inspected++
 		// Reads only captured data. No network requests or authentication attempts.
 		_ = s.m.traffic.ReadEvidence(ctx, []string{id}, func(e traffic.EvidenceExchange) error {
-			if !matchesCredentialHost(e.URL, hosts) {
+			if len(hosts) > 0 && !matchesCredentialHost(e.URL, hosts) {
 				return nil
 			}
 			req, err := io.ReadAll(io.LimitReader(e.Request, 128<<10))
@@ -358,6 +357,9 @@ func (s *Server) matchCredentialTraffic(ctx context.Context, item *db.Intelligen
 	if len(names) > 8 {
 		names = names[:8]
 	}
+	if len(names) == 0 {
+		names = []string{""} // 没有主机可核对：Host 留空 = 不按主机收窄
+	}
 	for _, a := range accounts {
 		for _, secret := range []string{a.Token, a.Cookie, a.Password} {
 			if len(secret) < 6 {
@@ -383,6 +385,9 @@ func (s *Server) matchCredentialTraffic(ctx context.Context, item *db.Intelligen
 	}
 	if len(bound) == 0 {
 		return bound, "none", "未找到包含匹配凭据的已抓取流量；不会据此改变凭据验证状态"
+	}
+	if len(hosts) == 0 {
+		return bound, "ready", "没有可核对的 URL，已按凭据原文在不限主机的已抓取流量中检索；保存流量引用与片段，原始流量删除后仍可查看片段"
 	}
 	return bound, "ready", "已核对来源 URL 域名及凭据原文；保存流量引用与片段，原始流量删除后仍可查看片段"
 }

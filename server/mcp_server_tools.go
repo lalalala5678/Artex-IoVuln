@@ -71,7 +71,7 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name: "get_task_graph", Scope: db.APIScopeRead,
-			Description: "读指定任务的探索图总览：资产计数、待探索方向、发现、覆盖情况。" + mcpUntrustedNote,
+			Description: "读指定任务的探索图总览：组件计数、待探索方向、发现、覆盖情况。" + mcpUntrustedNote,
 			Schema:      objSchema(map[string]any{"task_id": strParam("任务 id")}, "task_id"),
 			Run: func(ctx context.Context, token *db.APIToken, in json.RawMessage) (actool.Result, error) {
 				return s.mcpDelegate(ctx, token, in, s.toolGetTaskGraph())
@@ -458,7 +458,7 @@ func (s *Server) mcpSpawnTask(_ context.Context, token *db.APIToken, in json.Raw
 // the task must be bound to allowed companies, and the target named in its text
 // must not be attributed to a company outside them. It returns "" when allowed.
 //
-// This binds the task to the company's asset scope; it is not a network-level
+// This binds the task to the company's component scope; it is not a network-level
 // block. Hard limits on what a task may touch belong in intercept rules.
 func (s *Server) mcpCheckCompanyScope(token *db.APIToken, companyIDs []int64, text string) string {
 	if len(token.CompanyIDs) == 0 {
@@ -545,7 +545,7 @@ func (s *Server) mcpAddTaskHint(ctx context.Context, token *db.APIToken, in json
 	if err := json.Unmarshal(in, &a); err != nil {
 		return actool.Errorf("参数无效: " + err.Error()), nil
 	}
-	// Forward only the text fields: asset and traffic anchors are task-internal.
+	// Forward only the text fields: component and traffic anchors are task-internal.
 	args := map[string]any{"task_id": t.ID}
 	hints := make([]map[string]any, 0, len(a.Hints))
 	for _, hint := range a.Hints {

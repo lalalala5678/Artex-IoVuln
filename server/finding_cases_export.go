@@ -83,7 +83,7 @@ func (s *Server) consolidateFindingCaseExport(fs []*db.DBFinding, plan *findingC
 				sev = "unassessed"
 			}
 			composite := &db.DBFinding{ID: f.ID, ExportCaseID: c.ID, TaskID: c.TaskID, TaskDescription: f.TaskDescription, Name: title, VulnClass: "归并漏洞", Severity: sev, Status: f.Status, CreatedAt: c.CreatedAt, Report: c.Report, EvidenceVersion: c.Version, ReportEvidenceVersion: c.ReportVersion}
-			assets := map[int64]bool{}
+			components := map[int64]bool{}
 			var refs []string
 			var evidence strings.Builder
 			for _, member := range fs {
@@ -91,10 +91,10 @@ func (s *Server) consolidateFindingCaseExport(fs []*db.DBFinding, plan *findingC
 					continue
 				}
 				composite.ExportMemberIDs = append(composite.ExportMemberIDs, member.ID)
-				for _, aid := range member.AssetIDs {
-					if !assets[aid] {
-						assets[aid] = true
-						composite.AssetIDs = append(composite.AssetIDs, aid)
+				for _, componentID := range member.ComponentIDs {
+					if !components[componentID] {
+						components[componentID] = true
+						composite.ComponentIDs = append(composite.ComponentIDs, componentID)
 					}
 				}
 				refs = append(refs, fmt.Sprintf("#%d [%s] %s", member.ID, member.Severity, member.Name))

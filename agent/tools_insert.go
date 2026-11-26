@@ -470,7 +470,7 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 func (t *ToolSet) listUntestedComponents() actool.CoreTool {
 	return readTool(
 		"list_untested_components",
-		"查询【本任务】范围内、还没被事实锚点覆盖的组件（关联范围只读，供你自己判断要不要补测，不代替你决策）。\n"+
+		"查询【本任务及直接关联任务】范围内、还没被事实锚点覆盖的组件（关联范围只读，供你自己判断要不要补测，不代替你决策）。\n"+
 			"可选按组件类型过滤：web/mqtt/ros/ssh/telnet/upnp/onvif/rtsp/ftp/other。\n"+
 			"分页：page 从 1 起、page_size 默认 10。返回 {components:[{id,type,label}], total, page, page_size}。仅任务上下文可用。",
 		obj(map[string]any{
@@ -513,7 +513,7 @@ func (t *ToolSet) listUntestedComponents() actool.CoreTool {
 func (t *ToolSet) listComponents() actool.CoreTool {
 	return readTool(
 		"list_components",
-		"查询组件库：DSL 表达式搜索，或按 id/ids 直取；支持分页。只返回本任务范围内的组件。\n"+
+		"查询组件库：DSL 表达式搜索，或按 id/ids 直取；支持分页。默认只返回本任务及直接关联任务的组件；用户开启「共享全局组件」后可查询全局组件。\n"+
 			"DSL：field=value 模糊(ILIKE) | field==value 精确 | field!=value 排除 | 数字字段支持 > >= < <= | 裸词=全文模糊；AND/OR 组合(AND 优先级高)，可用括号分组。组件类型用独立 type 参数，不写进 DSL。\n"+
 			"未传 id/ids 时 dsl 必须非空（不允许无条件全量查询）。\n"+
 			"可用字段：component_name(组件名)、version、vendor、binary_path、config_path、started_by、status(pending|running|completed|ignored)、firmware_sha256、technology(数组，=模糊 ==精确)、port(整数)。\n"+
@@ -570,7 +570,8 @@ func (t *ToolSet) listComponents() actool.CoreTool {
 func (t *ToolSet) listCompanies() actool.CoreTool {
 	return readTool(
 		"list_companies",
-		"列出【企业/公司】及其范围(scope)。企业模块仅作为组织维度保留，组件不按企业归属。"+
+		"列出当前任务可见的【企业/公司】及其范围(scope)与可见组件数。企业模块仅作为组织维度保留，组件不按企业归属。"+
+			"默认只列本任务及直接关联任务相关的企业；用户开启「共享全局组件」后可查询全局企业。"+
 			"可选 search 按公司名模糊过滤(不区分大小写)，留空返回全部。",
 		obj(map[string]any{
 			"search": str("按公司名模糊过滤(可选，不区分大小写)；留空返回全部"),

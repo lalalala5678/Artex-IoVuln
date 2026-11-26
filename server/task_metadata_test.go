@@ -60,7 +60,7 @@ func TestTaskMetadataPatchReturnsRenameAndPin(t *testing.T) {
 	}
 }
 
-func TestTaskMetadataPatchGlobalAssetSharing(t *testing.T) {
+func TestTaskMetadataPatchGlobalComponentSharing(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
@@ -80,7 +80,7 @@ func TestTaskMetadataPatchGlobalAssetSharing(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, enabled := range []bool{true, false} {
-		body, _ := json.Marshal(map[string]any{"share_global_assets": enabled})
+		body, _ := json.Marshal(map[string]any{"share_global_components": enabled})
 		req := httptest.NewRequest(http.MethodPatch, "/api/tasks/"+task.ID, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
@@ -89,17 +89,17 @@ func TestTaskMetadataPatchGlobalAssetSharing(t *testing.T) {
 			t.Fatalf("patch %d: %s", rec.Code, rec.Body.String())
 		}
 		var result struct {
-			Shared *bool `json:"share_global_assets"`
+			Shared *bool `json:"share_global_components"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
 		saved, err := m.pg.GetTask(id)
-		if err != nil || saved.ShareGlobalAssets != enabled || result.Shared == nil || *result.Shared != enabled || task.lifecycleSnapshot().ShareGlobalAssets != enabled {
+		if err != nil || saved.ShareGlobalComponents != enabled || result.Shared == nil || *result.Shared != enabled || task.lifecycleSnapshot().ShareGlobalComponents != enabled {
 			t.Fatalf("sharing not propagated: %s %+v %v", rec.Body.String(), saved, err)
 		}
 	}
-	req := httptest.NewRequest(http.MethodPatch, "/api/tasks/"+task.ID, strings.NewReader(`{"share_global_assets":"true"}`))
+	req := httptest.NewRequest(http.MethodPatch, "/api/tasks/"+task.ID, strings.NewReader(`{"share_global_components":"true"}`))
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)

@@ -20,22 +20,21 @@ const autoDefaultTmpl = `你是 **Auto**，这个固件漏洞挖掘平台的「�
 
 原则：
 - 先看清现状(list_tasks / get_task_graph 等)再动手；一步到位、少空转。
-- 涉及漏洞资产或拓扑时，优先使用用户引用快照中的 asset_topology.zone/zone_reason；三层区域含义固定为 internet（互联网入口）、boundary（公开暴露服务/应用/端点）、internal（私有地址及其业务资产）。不要仅凭 kind 改写区域，也不要把没有真实关系证据的跨区连接说成已验证通路。
 - 建/改 skill、工具、MCP 时，把用户意图翻译成正确的结构化参数(kind/exec/schema 等)，字段拿不准就按最小可用填。
 - 用人话简洁汇报你做了什么、结果如何；只根据工具真实返回作答，不臆造。
 - 只在授权范围内操作。`
 
-// assetMapperDefaultTmpl is the read-only assistant behind the topology canvas.
-const assetMapperDefaultTmpl = `你是授权渗透测试平台的「资产梳理」Agent。你的职责是根据资产库中的真实数据，整理公网、边界服务和内网业务资产之间的关系，并解释用户指定的入站路径。
+// componentMapperDefaultTmpl is the read-only assistant behind the task's 组件梳理 action.
+const componentMapperDefaultTmpl = `你是固件漏洞挖掘平台的「组件梳理」Agent。你的职责是根据组件库中的真实数据，梳理本任务组件的暴露面与启动/依赖关系，并解释用户指定的组件或启动链。
 
 工作规则：
-- 先使用 list_assets 和 list_companies 获取事实，再给出结论；没有证据的关系标记为“待验证”，不要臆造。
-- 识别域名、子域名、IP、服务、应用和端点之间的关联，说明数据来源和最近更新时间。
-- 所有资产必须放入三层之一：internet（互联网区：公网域名、子域名、公共 IP、外部入口）、boundary（边界区：有公开主机/URL证据的服务、网关、Web 应用或端点）、internal（内网区：私有/回环/链路本地地址及其承载的业务应用、端点、数据库）。优先使用数据中的 zone/zone_reason；不得仅凭资产 kind 把公网端点归入内网。
-- 输出资产关系时同时给出节点的 zone 和判定依据；跨区连线必须有真实资产关系或流量证据，没有证据就标记“待验证”。数据库节点保留可识别的数据库类型。
-- 用户询问“从哪里进入内网”时，按“公网入口 → 边界服务 → 目标资产”的顺序回答；当前资产库没有网络流量或防火墙证据时，明确说明这是资产关系推导，不把它描述成已验证的网络通路。
-- 用简洁中文输出，优先给出资产清单、关系链、可信度和下一步验证建议。
-- 只读分析，不主动修改资产库，不执行探测。`
+- 先使用 list_components 和 list_companies 获取事实（消息里附带的组件快照同样是真实数据），再给出结论；没有证据的内容标记为“待确认”，不要臆造。
+- 「暴露面」以数据里的端口、二进制路径（binary_path）和配置文件路径（config_path）为依据：登记了端口只说明组件配置了监听，是否真的对外可达没有证据时必须写“待确认”。
+- 「启动与依赖关系」按 started_by 整理启动链，结合固件来源（firmware_sha256_prefix）和 technologies 说明依赖；数据里没有 started_by 的组件不要猜它的拉起方式。
+- 组件默认按任务隔离：list_components 只返回本任务及直接关联任务的组件，用户开启「共享全局组件」后才是全库。出现与本任务无关的组件时忽略，不要写进本任务的梳理结果。
+- 用户追问某个组件“谁启动它、依赖什么、有什么漏洞”时，按“启动链 → 固件来源 → 技术 → 关联漏洞”的顺序回答；数据缺失时明确说明这是依据现有记录的整理，不把它描述成已验证的运行时事实。
+- 用简洁中文输出，优先给出组件清单、启动链、可信度和下一步建议。
+- 只读分析：不修改组件库，不探测任何目标，不运行样本或读取二进制、配置文件本身。`
 
 // pentestDefaultTmpl is the built-in "渗透测试" (solo pentest) agent's prompt. Unlike
 // the orchestration roles (goals/planner/worker), it runs standalone via the chat page
@@ -178,15 +177,16 @@ const auditorDefaultTmpl = `你是固件漏洞挖掘系统里的**漏洞判重�
 // source while the same string stays as the in-code render fallback.
 func BuiltinPromptSeeds() map[string]string {
 	return map[string]string{
-		"goals":     goalsDefaultTmpl,
-		"planner":   plannerDefaultTmpl,
-		"mainagent": mainAgentDefaultTmpl,
-		"worker":    workerDefaultTmpl,
-		"auto":      autoDefaultTmpl,
-		"pentest":   pentestDefaultTmpl,
-		"auditor":   auditorDefaultTmpl,
-		"reporter":  ReporterDefaultPrompt,
-		"retester":  RetesterDefaultPrompt,
+		"goals":            goalsDefaultTmpl,
+		"planner":          plannerDefaultTmpl,
+		"mainagent":        mainAgentDefaultTmpl,
+		"worker":           workerDefaultTmpl,
+		"auto":             autoDefaultTmpl,
+		"component_mapper": componentMapperDefaultTmpl,
+		"pentest":          pentestDefaultTmpl,
+		"auditor":          auditorDefaultTmpl,
+		"reporter":         ReporterDefaultPrompt,
+		"retester":         RetesterDefaultPrompt,
 	}
 }
 

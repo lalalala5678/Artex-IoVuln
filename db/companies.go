@@ -255,21 +255,23 @@ ORDER BY c.name`)
 
 // ListCompaniesForTask exposes only task-visible ownership and explicitly
 // associated companies. Isolated tasks never receive unrelated company scopes.
+// 可见组件的口径见 visibleComponentsCTE；「明确关联」= 本任务或其直接来源任务的
+// task_scope 里 kind='company' 的行。开启共享后等同 ListCompanies（整个组件库 + 全部企业）。
 func (s *CompanyStore) ListCompaniesForTask(taskID int64) ([]*CompanyWithScope, error) {
 	if taskID <= 0 {
 		return s.ListCompanies()
 	}
 	var shared bool
-	if err := s.db.QueryRow(`SELECT share_global_assets FROM tasks WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&shared); err != nil {
+	if err := s.db.QueryRow(`SELECT share_global_components FROM tasks WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&shared); err != nil {
 		return nil, err
 	}
 	if shared {
 		return s.ListCompanies()
 	}
-	rows, err := s.db.Query(`WITH `+directTaskContextCTE+taskAssetVisibilityCTE+`
+	rows, err := s.db.Query(`WITH `+visibleComponentsCTE+`
  SELECT c.id,c.name,c.nkey,c.logo,c.created_at::text,c.updated_at::text,COUNT(a.id),
  EXISTS(SELECT 1 FROM task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task_id WHERE ts.company_id=c.id AND ts.kind='company')
- FROM companies c LEFT JOIN assets a ON a.company_id=c.id AND a.id IN (SELECT id FROM visible_assets)
+ FROM companies c LEFT JOIN components a ON a.company_id=c.id AND a.id IN (SELECT id FROM visible_components)
  WHERE a.id IS NOT NULL OR EXISTS(SELECT 1 FROM task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task_id WHERE ts.company_id=c.id AND ts.kind='company')
  GROUP BY c.id ORDER BY c.name`, taskID)
 	if err != nil {
@@ -281,7 +283,7 @@ func (s *CompanyStore) ListCompaniesForTask(taskID int64) ([]*CompanyWithScope, 
 	for rows.Next() {
 		c := &CompanyWithScope{Scope: []ScopeRule{}}
 		var explicit bool
-		if err := rows.Scan(&c.ID, &c.Name, &c.NKey, &c.Logo, &c.CreatedAt, &c.UpdatedAt, &c.AssetCount, &explicit); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.NKey, &c.Logo, &c.CreatedAt, &c.UpdatedAt, &c.ComponentCount, &explicit); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

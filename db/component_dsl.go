@@ -475,22 +475,24 @@ func ValidateDSL(dsl string) error {
 // componentSelectCols 是组件查询的公共 SELECT 前缀。
 var componentSelectCols = "SELECT " + componentCols() + " FROM components"
 
-// componentScopeTargetCTE 限定「本任务的组件」：task_ids 含 $1。
-const componentScopeTargetCTE = `
-target AS (
-  SELECT id FROM components WHERE $1 = ANY(task_ids)
-)`
-
-// CountDSL 返回匹配 DSL 的组件总数（分页用）。taskID>0 时只统计该任务内的组件。
-func (s *ComponentStore) CountDSL(dsl, typ, status string, taskID int64) (int, error) {
+// scopedDSLWhere 编译 DSL 并叠加 type / status 过滤。taskID>0 时套任务的实时可见范围
+// （visibleComponentsCTE）：$1 留给任务 id，from 返回 `WITH …` 前缀，WHERE 末尾带上可见性
+// 过滤；taskID<=0 是组件库全局视角，from 为空。CountDSL / QueryDSL 共用它，保证总数与分页
+// 结果走同一套条件。DSL 条件整体加括号，否则 OR 表达式会绕过后面的 type/status/范围过滤。
+func (s *ComponentStore) scopedDSLWhere(dsl, typ, status string, taskID int64) (from, where string, args []any, err error) {
 	node, err := ParseDSL(dsl)
 	if err != nil {
-		return 0, err
+		return "", "", nil, err
 	}
-	where, args, err := buildDSLWhere(node)
+	base := 0
+	if taskID > 0 {
+		base = 1 // $1 留给 taskID（scope CTE），DSL 占位符从 $2 起
+	}
+	clause, args, err := buildDSLWhereBase(node, base)
 	if err != nil {
-		return 0, err
+		return "", "", nil, err
 	}
+	where = "(" + clause + ")"
 	if typ != "" {
 		args = append(args, typ)
 		where += fmt.Sprintf(" AND type = $%d", len(args))
@@ -500,15 +502,26 @@ func (s *ComponentStore) CountDSL(dsl, typ, status string, taskID int64) (int, e
 		where += fmt.Sprintf(" AND status = $%d", len(args))
 	}
 	if taskID > 0 {
-		args = append(args, taskID)
-		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
+		args = append([]any{taskID}, args...)
+		return `WITH ` + componentScopeTargetCTE + ` `, where + " AND id IN (SELECT id FROM target)", args, nil
+	}
+	return "", where, args, nil
+}
+
+// CountDSL 返回匹配 DSL 的组件总数（分页用）。taskID>0 时只统计该任务可见的组件
+// （见 visibleComponentsCTE）。
+func (s *ComponentStore) CountDSL(dsl, typ, status string, taskID int64) (int, error) {
+	from, where, args, err := s.scopedDSLWhere(dsl, typ, status, taskID)
+	if err != nil {
+		return 0, err
 	}
 	var n int
-	err = s.db.QueryRow("SELECT count(*) FROM components WHERE "+where, args...).Scan(&n)
+	err = s.db.QueryRow(from+"SELECT count(*) FROM components WHERE "+where, args...).Scan(&n)
 	return n, err
 }
 
-// QueryDSL 执行 DSL 查询。typ 为可选的组件类型过滤；taskID>0 时限定在该任务内。
+// QueryDSL 执行 DSL 查询。typ 为可选的组件类型过滤；taskID>0 时限定在该任务可见的组件内
+// （见 visibleComponentsCTE）。
 func (s *ComponentStore) QueryDSL(dsl, typ, status string, taskID int64, limit, offset int) ([]*Component, error) {
 	if limit <= 0 {
 		limit = 50
@@ -516,29 +529,12 @@ func (s *ComponentStore) QueryDSL(dsl, typ, status string, taskID int64, limit, 
 	if offset < 0 {
 		offset = 0
 	}
-	node, err := ParseDSL(dsl)
+	from, where, args, err := s.scopedDSLWhere(dsl, typ, status, taskID)
 	if err != nil {
 		return nil, err
-	}
-	where, args, err := buildDSLWhere(node)
-	if err != nil {
-		return nil, err
-	}
-	where = "(" + where + ")"
-	if typ != "" {
-		args = append(args, typ)
-		where += fmt.Sprintf(" AND type = $%d", len(args))
-	}
-	if status != "" {
-		args = append(args, status)
-		where += fmt.Sprintf(" AND status = $%d", len(args))
-	}
-	if taskID > 0 {
-		args = append(args, taskID)
-		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
 	}
 	args = append(args, limit, offset)
-	q := componentSelectCols + " WHERE " + where +
+	q := from + componentSelectCols + " WHERE " + where +
 		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
@@ -556,8 +552,8 @@ func (s *ComponentStore) QueryDSL(dsl, typ, status string, taskID int64, limit, 
 	return out, nil
 }
 
-// QueryDSLInScope 是限定在「本任务组件」内的 QueryDSL（成员判定 = task_ids 含该任务）。
-// taskID<=0 时退化为全局查询。
+// QueryDSLInScope 是限定在「任务可见组件」内的 QueryDSL（见 visibleComponentsCTE：
+// 本任务及直接来源任务的组件，开启共享后是整个组件库）。taskID<=0 时退化为全局查询。
 func (s *ComponentStore) QueryDSLInScope(dsl, typ, status string, taskID int64, limit, offset int) ([]*Component, error) {
 	if taskID <= 0 {
 		return s.QueryDSL(dsl, typ, status, 0, limit, offset)
@@ -605,7 +601,8 @@ func (s *ComponentStore) QueryDSLInScope(dsl, typ, status string, taskID int64, 
 	return out, nil
 }
 
-// GetByIDsInScope 是限定在「本任务组件」内的 GetByIDs，越界 id 静默丢弃。
+// GetByIDsInScope 是限定在「任务可见组件」内的 GetByIDs（见 visibleComponentsCTE），
+// 越界 id 静默丢弃。taskID<=0 时退化为全局查询。
 func (s *ComponentStore) GetByIDsInScope(taskID int64, ids []int64) ([]*Component, error) {
 	if taskID <= 0 {
 		return s.GetByIDs(ids)

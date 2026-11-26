@@ -106,6 +106,59 @@ func (s *ComponentStore) q() querier {
 	return s.db
 }
 
+// visibleComponentsCTE 是「任务可见组件」的唯一口径（$1 = 任务 id）。策略每次查询实时读取，
+// 改开关后立即生效：
+//   - 任务开启了 share_global_components → 整个组件库；
+//   - 否则 → task_ids 含本任务或其任一【直接】来源任务（task_relations，不递归）的组件，
+//     以及被本任务/直接来源任务的探索图节点锚定的组件（exploration_anchors：事实、意图、
+//     漏洞、流量绑定登记时写入）。锚定规则沿用 RuoJi6 的资产可见性：任务自己记录过的组件
+//     必须读得到，否则用户关掉共享后，图里这些节点的主机/组件标签和意图目标会凭空消失。
+//
+// 来源任务只贡献自己的组件，不把自己的共享设置带给本任务；已删除的任务不参与。
+// 它只管「读」：按任务归属做的写守卫（改状态、解绑、归档、删除）仍用 task_ids 成员判定。
+const visibleComponentsCTE = `
+context_tasks AS (
+  SELECT t.id AS task_id, t.exploration_id
+  FROM tasks t
+  WHERE t.id=$1 AND t.deleted_at IS NULL
+  UNION ALL
+  SELECT source.id, source.exploration_id
+  FROM task_relations relation
+  JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
+  WHERE relation.task_id=$1
+),
+visible_components AS (
+  SELECT c.id FROM components c
+  WHERE EXISTS (
+    SELECT 1 FROM tasks task
+    WHERE task.id=$1 AND task.deleted_at IS NULL AND task.share_global_components
+  )
+  OR EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id=ANY(c.task_ids))
+  OR EXISTS (
+    SELECT 1 FROM exploration_anchors anchor
+    JOIN exploration_nodes node ON node.id=anchor.node_id
+    JOIN context_tasks ctx ON ctx.exploration_id=node.exploration_id
+    WHERE anchor.component_id=c.id
+  )
+)`
+
+// componentScopeTargetCTE 在可见组件之上加一层 target（可见组件 id 集），给按「$1 = 任务 id、
+// 其余占位符从 $2 起」组织参数的查询直接拼接。
+const componentScopeTargetCTE = visibleComponentsCTE + `,
+target AS (SELECT id FROM visible_components)
+`
+
+// visibleComponentScope 在 taskID>0 时返回套上任务实时可见范围的 `WITH …` 前缀和对应的过滤
+// 条件，并把任务 id 放进 args 的第一位（$1），调用方的其余占位符从 $2 起、WHERE 里 AND 上
+// 返回的过滤条件。taskID<=0 是组件库全局视角：两者都为空，args 不动。
+func visibleComponentScope(taskID int64, args *[]any) (from, filter string) {
+	if taskID <= 0 {
+		return "", ""
+	}
+	*args = append(*args, taskID)
+	return `WITH ` + componentScopeTargetCTE + ` `, "id IN (SELECT id FROM target)"
+}
+
 func componentCols() string {
 	return `id, type, company_id, array_to_json(task_ids)::text,
        component_name, COALESCE(version,''), COALESCE(vendor,''),
@@ -168,12 +221,20 @@ func parseStringArray(s string) []string {
 	return v
 }
 
+// marshalStringArray 把字符串切片编成 PostgreSQL 数组字面量（text[] 列用），元素加双引号并转义
+// 内部的双引号和反斜杠。注意不能直接输出 JSON 数组：`["a"]` 不是合法的数组字面量，写入会报
+// malformed array literal——登记组件时带上 technologies 就会整批失败。
+var arrayLiteralEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
 func marshalStringArray(items []string) string {
 	if len(items) == 0 {
 		return "{}"
 	}
-	b, _ := json.Marshal(items)
-	return string(b)
+	escaped := make([]string, len(items))
+	for i, s := range items {
+		escaped[i] = `"` + arrayLiteralEscaper.Replace(s) + `"`
+	}
+	return "{" + strings.Join(escaped, ",") + "}"
 }
 
 // normalizeKind 校验组件类型，空值落 other。
@@ -255,7 +316,7 @@ DO UPDATE SET
     port          = COALESCE(EXCLUDED.port, components.port),
     technologies  = CASE WHEN cardinality(EXCLUDED.technologies) > 0 THEN EXCLUDED.technologies ELSE components.technologies END,
     notes         = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE components.notes END,
-    task_ids      = (SELECT array_agg(DISTINCT x) FROM unnest(components.task_ids || EXCLUDED.task_ids) AS x),
+    task_ids      = COALESCE((SELECT array_agg(DISTINCT x) FROM unnest(components.task_ids || EXCLUDED.task_ids) AS x), '{}'::bigint[]),
     last_seen     = now(),
     updated_at    = now()
 RETURNING id, (xmax = 0) AS created`,
@@ -277,9 +338,16 @@ RETURNING id, (xmax = 0) AS created`,
 }
 
 // ListComponents returns components matching f, plus the total count for pagination.
+// f.TaskID>0 时套任务的实时可见范围（visibleComponentsCTE）：本任务及直接来源任务的组件，
+// 任务开启共享后是整个组件库。
 func (s *ComponentStore) ListComponents(f ComponentFilter) ([]*Component, int, error) {
 	where := []string{"1=1"}
 	var args []any
+	// $1 留给 taskID（可见范围 CTE），其余占位符从 $2 起。
+	from, scope := visibleComponentScope(f.TaskID, &args)
+	if scope != "" {
+		where = append(where, scope)
+	}
 	if f.Type != "" {
 		args = append(args, f.Type)
 		where = append(where, fmt.Sprintf("type = $%d", len(args)))
@@ -292,14 +360,10 @@ func (s *ComponentStore) ListComponents(f ComponentFilter) ([]*Component, int, e
 		args = append(args, f.Status)
 		where = append(where, fmt.Sprintf("status = $%d", len(args)))
 	}
-	if f.TaskID > 0 {
-		args = append(args, f.TaskID)
-		where = append(where, fmt.Sprintf("$%d = ANY(task_ids)", len(args)))
-	}
 	clause := strings.Join(where, " AND ")
 
 	var total int
-	if err := s.q().QueryRow("SELECT count(*) FROM components WHERE "+clause, args...).Scan(&total); err != nil {
+	if err := s.q().QueryRow(from+"SELECT count(*) FROM components WHERE "+clause, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
@@ -312,7 +376,7 @@ func (s *ComponentStore) ListComponents(f ComponentFilter) ([]*Component, int, e
 		offset = 0
 	}
 	args = append(args, limit, offset)
-	rows, err := s.q().Query("SELECT "+componentCols()+" FROM components WHERE "+clause+
+	rows, err := s.q().Query(from+"SELECT "+componentCols()+" FROM components WHERE "+clause+
 		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args)), args...)
 	if err != nil {
 		return nil, 0, err
@@ -420,16 +484,17 @@ WHERE id = $2 AND $1 = ANY(task_ids)`, taskID, componentID)
 	return true, nil
 }
 
-// CountsByType returns component counts per type (optionally scoped to a task).
+// CountsByType returns component counts per type. taskID>0 时只统计该任务可见的组件
+// （见 visibleComponentsCTE）。
 func (s *ComponentStore) CountsByType(taskID int64) (map[string]int, error) {
 	query := `SELECT type, count(*) FROM components WHERE status <> 'ignored'`
 	args := []any{}
-	if taskID > 0 {
-		args = append(args, taskID)
-		query += ` AND $1 = ANY(task_ids)`
+	from, scope := visibleComponentScope(taskID, &args)
+	if scope != "" {
+		query += ` AND ` + scope
 	}
 	query += ` GROUP BY type`
-	rows, err := s.q().Query(query, args...)
+	rows, err := s.q().Query(from+query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -523,15 +588,16 @@ ORDER BY n.id, c.type, c.component_name`, taskID)
 }
 
 // FirmwareCounts 按固件 sha256 汇总组件数（空 key = 未归属固件），供组件页的固件筛选。
+// taskID>0 时只统计该任务可见的组件（见 visibleComponentsCTE）。
 func (s *ComponentStore) FirmwareCounts(taskID int64) (map[string]int, error) {
 	query := `SELECT COALESCE(firmware_sha256,''), count(*) FROM components`
 	args := []any{}
-	if taskID > 0 {
-		args = append(args, taskID)
-		query += ` WHERE $1 = ANY(task_ids)`
+	from, scope := visibleComponentScope(taskID, &args)
+	if scope != "" {
+		query += ` WHERE ` + scope
 	}
 	query += ` GROUP BY 1`
-	rows, err := s.q().Query(query, args...)
+	rows, err := s.q().Query(from+query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -548,16 +614,17 @@ func (s *ComponentStore) FirmwareCounts(taskID int64) (map[string]int, error) {
 	return out, rows.Err()
 }
 
-// StatusCounts 按挖掘状态汇总组件数（可限定任务），供任务详情「组件」页的进度按钮使用。
+// StatusCounts 按挖掘状态汇总组件数，供任务详情「组件」页的进度按钮使用。
+// taskID>0 时只统计该任务可见的组件（见 visibleComponentsCTE）。
 func (s *ComponentStore) StatusCounts(taskID int64) (map[string]int, error) {
 	query := `SELECT status, count(*) FROM components`
 	args := []any{}
-	if taskID > 0 {
-		args = append(args, taskID)
-		query += ` WHERE $1 = ANY(task_ids)`
+	from, scope := visibleComponentScope(taskID, &args)
+	if scope != "" {
+		query += ` WHERE ` + scope
 	}
 	query += ` GROUP BY status`
-	rows, err := s.q().Query(query, args...)
+	rows, err := s.q().Query(from+query, args...)
 	if err != nil {
 		return nil, err
 	}

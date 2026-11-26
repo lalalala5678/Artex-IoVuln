@@ -32,6 +32,17 @@ func caseTestDB(t *testing.T) (*DB, *Task, []int64) {
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM findings WHERE task_id=$1`, task.ID); _ = d.DeleteTask(task.ID) })
 	return d, task, ids
 }
+
+// seedCaseComponent 登记一个不属于任何任务的组件（组件库全局视角）并返回它的 id，
+// 供漏洞案例测试挂到 findings.component_ids 上。
+func seedCaseComponent(t *testing.T, d *DB, name string) int64 {
+	t.Helper()
+	_, _, ids, err := d.Components().UpsertComponents(nil, []ComponentInput{{Type: "web", Name: name}})
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("seed component %q: ids=%v err=%v", name, ids, err)
+	}
+	return ids[0]
+}
 func TestFindingCaseMergePreservesRecordsAndVersions(t *testing.T) {
 	d, task, ids := caseTestDB(t)
 	ctx := context.Background()
@@ -296,24 +307,21 @@ func TestFindingCaseCandidatesAreCompactAndRelated(t *testing.T) {
 	}
 }
 
-func TestFindingCaseViewContextAndAssetFiltering(t *testing.T) {
+func TestFindingCaseViewContextAndComponentFiltering(t *testing.T) {
 	d, task, ids := caseTestDB(t)
 	if _, err := d.Exec(`UPDATE tasks SET name='Order API' WHERE id=$1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	assets := []int64{}
+	components := []int64{}
 	for i := 0; i < 6; i++ {
-		aid := seedTreeAsset(t, d, "service", map[string]any{"url": fmt.Sprintf("https://view-context-%d-%d.example", task.ID, i)})
-		assets = append(assets, aid)
+		components = append(components, seedCaseComponent(t, d, fmt.Sprintf("view-context-%d-%d.example", task.ID, i)))
 	}
 	t.Cleanup(func() {
-		for _, a := range assets {
-			_, _ = d.Exec(`DELETE FROM assets WHERE id=$1`, a)
-		}
+		_, _ = d.Components().DeleteByIDs(components)
 	})
 	for i, id := range ids[:3] {
-		raw, _ := json.Marshal(assets[i*2 : i*2+2])
-		if _, err := d.Exec(`UPDATE findings SET asset_ids=$2 WHERE id=$1`, id, string(raw)); err != nil {
+		raw, _ := json.Marshal(components[i*2 : i*2+2])
+		if _, err := d.Exec(`UPDATE findings SET component_ids=$2 WHERE id=$1`, id, string(raw)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -326,10 +334,10 @@ func TestFindingCaseViewContextAndAssetFiltering(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := contexts[cid]
-	if c.TaskName != "Order API" || c.TaskDescription != task.Description || c.AssetCount != 6 || !reflect.DeepEqual(c.AssetIDs, assets[:4]) || c.LastFoundAt.IsZero() {
+	if c.TaskName != "Order API" || c.TaskDescription != task.Description || c.ComponentCount != 6 || !reflect.DeepEqual(c.ComponentIDs, components[:4]) || c.LastFoundAt.IsZero() {
 		t.Fatalf("context %+v", c)
 	}
-	filter := FindingFilter{TaskID: fmt.Sprint(task.ID), AssetScope: fmt.Sprintf("a:%d", assets[0])}
+	filter := FindingFilter{TaskID: fmt.Sprint(task.ID), ComponentScope: fmt.Sprintf("a:%d", components[0])}
 	rows, total, err := d.ListFindingCases(filter, 1, 20)
 	if err != nil || total != 1 || len(rows) != 1 || rows[0].Case == nil || rows[0].Case.ID != cid || !reflect.DeepEqual(rows[0].MatchedIDs, ids[:1]) {
 		t.Fatalf("filtered rows %+v total %d err %v", rows, total, err)
@@ -572,27 +580,27 @@ func TestFindingCaseSuggestionAnchorDeletionAndLegacyPair(t *testing.T) {
 
 func TestFindingCaseCandidatesScoreAndTier(t *testing.T) {
 	d, _, ids := caseTestDB(t)
-	if _, err := d.Exec(`UPDATE findings SET vulnclass='IDOR',name='order access',asset_ids='[101]'::jsonb WHERE id=$1`, ids[0]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET vulnclass='IDOR',name='order access',component_ids='[101]'::jsonb WHERE id=$1`, ids[0]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE findings SET vulnclass='idor',name='different',asset_ids='[101]'::jsonb WHERE id=$1`, ids[1]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET vulnclass='idor',name='different',component_ids='[101]'::jsonb WHERE id=$1`, ids[1]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE findings SET vulnclass='SQLi',name='different',asset_ids='[101]'::jsonb WHERE id=$1`, ids[2]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET vulnclass='SQLi',name='different',component_ids='[101]'::jsonb WHERE id=$1`, ids[2]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE findings SET vulnclass='SQLi',name='order access',asset_ids='[]'::jsonb WHERE id=$1`, ids[3]); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET vulnclass='SQLi',name='order access',component_ids='[]'::jsonb WHERE id=$1`, ids[3]); err != nil {
 		t.Fatal(err)
 	}
 	items, total, strong, err := d.FindingCaseCandidates(ids[0], 1, 20)
 	if err != nil || total != 3 || strong != 1 || len(items) != 3 {
 		t.Fatalf("candidate totals %d %d %+v %v", total, strong, items, err)
 	}
-	if items[0]["finding_id"] != fmt.Sprint(ids[1]) || items[0]["score"] != 7 || items[0]["tier"] != "strong" || !reflect.DeepEqual(items[0]["hit_reasons"], []string{"同漏洞类型", "资产重叠"}) {
+	if items[0]["finding_id"] != fmt.Sprint(ids[1]) || items[0]["score"] != 7 || items[0]["tier"] != "strong" || !reflect.DeepEqual(items[0]["hit_reasons"], []string{"同漏洞类型", "组件重叠"}) {
 		t.Fatalf("strong candidate %+v", items[0])
 	}
 	if items[1]["finding_id"] != fmt.Sprint(ids[2]) || items[1]["score"] != 2 || items[1]["tier"] != "weak" {
-		t.Fatalf("asset candidate %+v", items[1])
+		t.Fatalf("component candidate %+v", items[1])
 	}
 	if items[2]["finding_id"] != fmt.Sprint(ids[3]) || items[2]["score"] != 1 {
 		t.Fatalf("name candidate %+v", items[2])

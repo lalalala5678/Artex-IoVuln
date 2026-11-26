@@ -413,7 +413,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	sysBody += renderIntentTask(intent)
 	if as != nil {
 		if ids := intentComponentIDs(intent); len(ids) > 0 {
-			if components, err := as.GetByIDs(ids); err == nil && len(components) > 0 {
+			// 按任务的实时可见范围读（本任务及直接来源任务的组件；用户开启「共享全局组件」后
+			// 是整个组件库），与 add_intent 的校验同一口径；范围外的 id 不会出现在提示里。
+			if components, err := as.GetByIDsInScope(taskID, ids); err == nil && len(components) > 0 {
 				if b, err := json.Marshal(components); err == nil {
 					sysBody += "\n\n本意图 component_ids 对应的目标组件：\n" + string(b)
 				}

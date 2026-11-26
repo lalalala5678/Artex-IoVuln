@@ -43,6 +43,8 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 		// auto 默认绑漏洞上报 + 组件登记工具，其他域工具可在 UI 按需勾选。
 		// 新库由此 seed 写入；老库由 seedAutoDefaultBindings 迁移。
 		"auto": {ts.addFinding(), ts.insertComponents(), ts.addCompanyScope(), ts.listComponents(), ts.listCompanies()},
+		// component_mapper 只读组件库，供「组件梳理」解释暴露面与启动/依赖关系使用。
+		"component_mapper": {ts.listComponents(), ts.listCompanies()},
 		// pentest（独立渗透 agent）默认绑：查组件 / 插组件 / 报漏洞 / 查漏洞 / 查企业。
 		// 新库由此 seed 写入；老库由 seedPentestDefaultBindings 迁移。
 		"pentest": {ts.listComponents(), ts.insertComponents(), ts.addFinding(), ts.listFindings(), ts.listCompanies()},
@@ -65,7 +67,7 @@ var defaultUnbound = map[string]bool{"goal_met": true}
 // 多个 agent 都有）合成一条，Agents 取并集；defaultUnbound 里的工具则强制绑定为空。
 func BuiltinToolSeeds() []ToolSeed {
 	byAgent := builtinToolsByAgent()
-	order := []string{"mainagent", "goals", "planner", "worker", "auto", "pentest", "auditor"}
+	order := []string{"mainagent", "goals", "planner", "worker", "auto", "component_mapper", "pentest", "auditor"}
 
 	type acc struct {
 		tool   actool.CoreTool

@@ -664,8 +664,19 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false
 -- 给 agent 开放 add_task_scope/list_untested_assets;false=全部关闭(见 task_scope.go)。
 -- 存量任务默认 true 保持原行为;company 关联(task_scope kind=company)不受此开关影响。
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_enabled BOOLEAN NOT NULL DEFAULT true;
--- Global asset reuse is opt-in, including for pre-existing tasks.
-ALTER TABLE tasks ADD COLUMN IF NOT EXISTS share_global_assets BOOLEAN NOT NULL DEFAULT false;
+-- 组件库全局共享按任务显式开启，存量任务默认关闭：关闭时任务只看得到本任务及直接来源任务的
+-- 组件，开启后可读整个组件库（见 db/components.go 的 visibleComponentsCTE）。
+-- 老库列名对齐：share_global_assets → share_global_components（只在旧列还在、新列不存在时改一次）。
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'tasks' AND column_name = 'share_global_assets')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'tasks' AND column_name = 'share_global_components') THEN
+        ALTER TABLE tasks RENAME COLUMN share_global_assets TO share_global_components;
+    END IF;
+END $$;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS share_global_components BOOLEAN NOT NULL DEFAULT false;
 -- 任务级 Worker 运行数量;0=用全局默认(settings.workers)。补旧库。
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS worker_count INTEGER NOT NULL DEFAULT 0;
 -- queued_at makes admission FIFO reflect the actual enqueue order rather than the
@@ -1804,14 +1815,23 @@ CREATE TABLE IF NOT EXISTS task_intelligence (
     UNIQUE(task_id,kind,fingerprint)
 );
 CREATE INDEX IF NOT EXISTS idx_task_intelligence_task ON task_intelligence(task_id,id DESC);
--- 老库列名对齐：asset_ids → component_ids（情报关联由资产改挂组件）
+-- 老库列名对齐：asset_ids → component_ids（情报关联由资产改挂组件）。
+-- 老列存的是资产 id，对不上任何组件：必须在「刚完成改名」的那一次执行里清空，
+-- 否则旧值会被当成组件 id。清空只能跟着改名走（同上面 findings 的迁移）——
+-- schema.sql 每次启动都整份跑，写在外面会把情报的组件关联每次重启清掉。
 DO $$
+DECLARE
+    renamed BOOLEAN := false;
 BEGIN
     IF EXISTS (SELECT 1 FROM information_schema.columns
                 WHERE table_schema = current_schema() AND table_name = 'task_intelligence' AND column_name = 'asset_ids')
        AND NOT EXISTS (SELECT 1 FROM information_schema.columns
                 WHERE table_schema = current_schema() AND table_name = 'task_intelligence' AND column_name = 'component_ids') THEN
         ALTER TABLE task_intelligence RENAME COLUMN asset_ids TO component_ids;
+        renamed := true;
+    END IF;
+    IF renamed THEN
+        UPDATE task_intelligence SET component_ids = '[]' WHERE component_ids::text <> '[]';
     END IF;
 END $$;
 ALTER TABLE task_intelligence ADD COLUMN IF NOT EXISTS component_ids JSONB NOT NULL DEFAULT '[]';

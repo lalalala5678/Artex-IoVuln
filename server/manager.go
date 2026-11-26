@@ -64,26 +64,26 @@ type Task struct {
 	CompanyIDs         []int64 `json:"company_ids,omitempty"`
 	Status             string  `json:"status"` // persisted lifecycle status (done/failed/timeout 为终态；空/其它则由运行态推导)
 	// No-result options are immutable. Mutable checkpoint fields use lifecycleMu.
-	NoResultSeconds      int                    `json:"no_result_seconds"`
-	NoResultMinFindings  int                    `json:"no_result_min_findings"`
-	NoResultMinSeverity  string                 `json:"no_result_min_severity"`
-	NoResultBaseSeconds  int64                  `json:"no_result_base_seconds"`
-	NoResultCheckedAt    int64                  `json:"no_result_checked_at,omitempty"`
-	StopReason           string                 `json:"stop_reason"`
-	TimeoutSeconds       int                    `json:"timeout_seconds"`
-	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner 心跳触发间隔(秒)
-	CoverageEnabled      bool                   `json:"coverage_enabled"`       // 组件覆盖度功能开关(创建时定,默认开)
-	ShareGlobalAssets    bool                   `json:"share_global_assets"`
-	WorkerCount          int                    `json:"worker_count"` // 本任务 Worker 数;0=用全局默认
-	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
-	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
-	ActiveRunSeconds     int64                  `json:"active_run_seconds"`
-	RunSegmentStartedAt  int64                  `json:"run_segment_started_at,omitempty"`
-	Store                *pgdb.ExplorationStore `json:"-"`
-	Guard                *guard.Guard           `json:"-"`
-	notify               chan struct{}
-	lifecycleMu          sync.RWMutex
-	llmMu                sync.RWMutex
+	NoResultSeconds       int                    `json:"no_result_seconds"`
+	NoResultMinFindings   int                    `json:"no_result_min_findings"`
+	NoResultMinSeverity   string                 `json:"no_result_min_severity"`
+	NoResultBaseSeconds   int64                  `json:"no_result_base_seconds"`
+	NoResultCheckedAt     int64                  `json:"no_result_checked_at,omitempty"`
+	StopReason            string                 `json:"stop_reason"`
+	TimeoutSeconds        int                    `json:"timeout_seconds"`
+	PlanHeartbeatSeconds  int                    `json:"plan_heartbeat_seconds"` // planner 心跳触发间隔(秒)
+	CoverageEnabled       bool                   `json:"coverage_enabled"`       // 组件覆盖度功能开关(创建时定,默认开)
+	ShareGlobalComponents bool                   `json:"share_global_components"`
+	WorkerCount           int                    `json:"worker_count"` // 本任务 Worker 数;0=用全局默认
+	FirstRunAt            int64                  `json:"first_run_at,omitempty"`
+	DeadlineAt            int64                  `json:"deadline_at,omitempty"`
+	ActiveRunSeconds      int64                  `json:"active_run_seconds"`
+	RunSegmentStartedAt   int64                  `json:"run_segment_started_at,omitempty"`
+	Store                 *pgdb.ExplorationStore `json:"-"`
+	Guard                 *guard.Guard           `json:"-"`
+	notify                chan struct{}
+	lifecycleMu           sync.RWMutex
+	llmMu                 sync.RWMutex
 
 	// pendingTriggers accumulates the concrete changes (worker done / finding) that
 	// fired planning rounds since the last one consumed them. The debounce coalesces
@@ -97,35 +97,35 @@ type Task struct {
 // updateLifecycle instead of reading or writing the corresponding Task fields
 // directly after the task has been published by Manager.
 type taskLifecycleState struct {
-	ShareGlobalAssets   bool
-	WorkerCount         int
-	Name                string
-	Remark              string
-	PinnedAt            int64
-	Status              string
-	Paused              bool
-	PauseReason         string
-	ReconnectAttempt    int
-	ReconnectMax        int
-	ReconnectNextAt     int64
-	ReconnectExhausted  bool
-	ReconnectLastError  string
-	ReconnectGeneration uint64
-	Queued              bool
-	QueuedAt            int64
-	QueueMode           string
-	CompletedAt         int64
-	FirstRunAt          int64
-	DeadlineAt          int64
-	NoResultBaseSeconds int64
-	NoResultCheckedAt   int64
-	StopReason          string
-	ActiveRunSeconds    int64
-	RunSegmentStartedAt int64
-	SourceTaskIDs       []int64
-	CompanyIDs          []int64
-	CategoryID          *int64
-	CategoryName        string
+	ShareGlobalComponents bool
+	WorkerCount           int
+	Name                  string
+	Remark                string
+	PinnedAt              int64
+	Status                string
+	Paused                bool
+	PauseReason           string
+	ReconnectAttempt      int
+	ReconnectMax          int
+	ReconnectNextAt       int64
+	ReconnectExhausted    bool
+	ReconnectLastError    string
+	ReconnectGeneration   uint64
+	Queued                bool
+	QueuedAt              int64
+	QueueMode             string
+	CompletedAt           int64
+	FirstRunAt            int64
+	DeadlineAt            int64
+	NoResultBaseSeconds   int64
+	NoResultCheckedAt     int64
+	StopReason            string
+	ActiveRunSeconds      int64
+	RunSegmentStartedAt   int64
+	SourceTaskIDs         []int64
+	CompanyIDs            []int64
+	CategoryID            *int64
+	CategoryName          string
 }
 
 func (t *Task) lifecycleSnapshot() taskLifecycleState {
@@ -139,15 +139,15 @@ func (t *Task) lifecycleSnapshot() taskLifecycleState {
 
 func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 	return taskLifecycleState{
-		ShareGlobalAssets: t.ShareGlobalAssets,
-		WorkerCount:       t.WorkerCount,
-		Name:              t.Name,
-		Remark:            t.Remark,
-		PinnedAt:          t.PinnedAt,
-		Status:            t.Status,
-		Paused:            t.Paused,
-		PauseReason:       t.PauseReason,
-		ReconnectAttempt:  t.ReconnectAttempt, ReconnectMax: t.ReconnectMax, ReconnectNextAt: t.ReconnectNextAt, ReconnectExhausted: t.ReconnectExhausted, ReconnectLastError: t.ReconnectLastError, ReconnectGeneration: t.ReconnectGeneration,
+		ShareGlobalComponents: t.ShareGlobalComponents,
+		WorkerCount:           t.WorkerCount,
+		Name:                  t.Name,
+		Remark:                t.Remark,
+		PinnedAt:              t.PinnedAt,
+		Status:                t.Status,
+		Paused:                t.Paused,
+		PauseReason:           t.PauseReason,
+		ReconnectAttempt:      t.ReconnectAttempt, ReconnectMax: t.ReconnectMax, ReconnectNextAt: t.ReconnectNextAt, ReconnectExhausted: t.ReconnectExhausted, ReconnectLastError: t.ReconnectLastError, ReconnectGeneration: t.ReconnectGeneration,
 		Queued:              t.Queued,
 		QueuedAt:            t.QueuedAt,
 		QueueMode:           t.QueueMode,
@@ -171,7 +171,7 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.lifecycleMu.Lock()
 	state := t.lifecycleSnapshotLocked()
 	update(&state)
-	t.ShareGlobalAssets = state.ShareGlobalAssets
+	t.ShareGlobalComponents = state.ShareGlobalComponents
 	t.WorkerCount = state.WorkerCount
 	t.Name = state.Name
 	t.Remark = state.Remark
@@ -1203,14 +1203,14 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		NoResultSeconds: pt.NoResultSeconds, NoResultMinFindings: pt.NoResultMinFindings, NoResultMinSeverity: pt.NoResultMinSeverity,
 		NoResultBaseSeconds: pt.NoResultBaseSeconds, NoResultCheckedAt: unixOrZero(pt.NoResultCheckedAt), StopReason: pt.StopReason,
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
-		CoverageEnabled: pt.CoverageEnabled, ShareGlobalAssets: pt.ShareGlobalAssets, WorkerCount: pt.WorkerCount,
+		CoverageEnabled: pt.CoverageEnabled, ShareGlobalComponents: pt.ShareGlobalComponents, WorkerCount: pt.WorkerCount,
 		FirstRunAt: unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		ActiveRunSeconds: pt.ActiveRunSeconds, RunSegmentStartedAt: unixOrZero(pt.RunSegmentStartedAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), notify: make(chan struct{}, 1),
 	}
 }
 
-// UpdateTaskMetadata changes task metadata, asset visibility, and worker policy
+// UpdateTaskMetadata changes task metadata, component visibility, and worker policy
 // without interrupting any planner, main-agent, or worker call.
 func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task, error) {
 	m.taskStateMu.Lock()
@@ -1230,7 +1230,7 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 		return nil, nil
 	}
 	task.updateLifecycle(func(state *taskLifecycleState) {
-		state.ShareGlobalAssets = updated.ShareGlobalAssets
+		state.ShareGlobalComponents = updated.ShareGlobalComponents
 		state.WorkerCount = updated.WorkerCount
 		state.Name = updated.Name
 		state.Remark = updated.Remark

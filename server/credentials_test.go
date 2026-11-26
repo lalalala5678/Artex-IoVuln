@@ -271,6 +271,46 @@ func TestCredentialTokenMatchesWithoutUsername(t *testing.T) {
 	}
 }
 
+// 组件没有主机维度：凭据内容与证据里都没有 URL 时，流量核对不再判 unavailable，而是
+// 不按主机收窄、直接按凭据原文检索已抓取流量。能推导出主机时仍按主机收窄——
+// TestCredentialProcessingFlowBindingAndScopes 里 other.local 那条不入选即为对照。
+func TestCredentialTrafficBindingWithoutHost(t *testing.T) {
+	s, f, _ := trafficEvidenceServer(t)
+	finding, err := s.m.pg.GetFinding(f.FindingID)
+	if err != nil || finding == nil || finding.TaskID == nil {
+		t.Fatal("missing fixture finding", err)
+	}
+	taskID := *finding.TaskID
+	oldRecord, oldAgent, oldBind := s.m.pg.GetBool(db.SettingTaskIntelligence, false), s.m.pg.GetBool(db.SettingCredentialAgent, false), s.m.pg.GetBool(db.SettingCredentialTraffic, false)
+	defer s.m.pg.SetIntelligenceSettings(t.Context(), &oldRecord, &oldAgent, &oldBind)
+	on := true
+	_ = s.m.pg.SetIntelligenceSettings(t.Context(), &on, &on, &on)
+	seedServerEvidenceFlow(t, s, "credential-nohost-proof", []byte(`{"username":"qa-user","password":"qa-pass-321"}`))
+	seedServerEvidenceFlow(t, s, "credential-nohost-other", []byte(`{"username":"other-user","password":"qa-pass-321"}`))
+	// Direct fixture inserts bypass the capture writer's full-text indexing.
+	for _, id := range []string{"credential-nohost-proof", "credential-nohost-other"} {
+		if _, err = s.m.traffic.DB().Exec(`INSERT INTO ex_fts(rowid,content) SELECT rowid,? FROM exchanges WHERE id=?`, `{"username":"qa-user","password":"qa-pass-321"}`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	item, err := s.m.pg.RecordIntelligence(t.Context(), taskID, 0, "fixture", db.IntelligenceInput{Kind: "credential", Title: "no host fixture", Content: `{"username":"qa-user","password":"qa-pass-321"}`, Evidence: "本地文件里的配置，没有任何地址", Confidence: "observed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.credentialHosts(item)) != 0 {
+		t.Fatal("fixture unexpectedly yields a host")
+	}
+	job, err := s.m.pg.ClaimCredentialJob(t.Context(), true, taskID)
+	if err != nil || job == nil {
+		t.Fatal(err)
+	}
+	s.processCredentialJob(t.Context(), job)
+	got, _ := s.m.pg.GetIntelligence(t.Context(), item.ID)
+	if got.Credentials.TrafficState != "ready" || len(got.Credentials.Traffic) != 1 || got.Credentials.Traffic[0].ID != "credential-nohost-proof" || !strings.Contains(got.Credentials.TrafficNote, "没有可核对的 URL") {
+		t.Fatalf("binding without host: %+v", got.Credentials)
+	}
+}
+
 func TestCredentialFailedModelCanRetry(t *testing.T) {
 	s, f, request := trafficEvidenceServer(t)
 	finding, err := s.m.pg.GetFinding(f.FindingID)

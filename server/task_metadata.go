@@ -24,11 +24,11 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxTaskMetadataRequestSize)
 	var request struct {
-		Name              *string `json:"name"`
-		Remark            *string `json:"remark"`
-		Pinned            *bool   `json:"pinned"`
-		ShareGlobalAssets *bool   `json:"share_global_assets"`
-		WorkerCount       *int    `json:"worker_count"`
+		Name                  *string `json:"name"`
+		Remark                *string `json:"remark"`
+		Pinned                *bool   `json:"pinned"`
+		ShareGlobalComponents *bool   `json:"share_global_components"`
+		WorkerCount           *int    `json:"worker_count"`
 	}
 	if err := decode(r, &request); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -39,8 +39,8 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if request.Name == nil && request.Pinned == nil && request.Remark == nil && request.ShareGlobalAssets == nil && request.WorkerCount == nil {
-		writeErr(w, http.StatusBadRequest, "至少需要提供 name、pinned、remark、share_global_assets 或 worker_count")
+	if request.Name == nil && request.Pinned == nil && request.Remark == nil && request.ShareGlobalComponents == nil && request.WorkerCount == nil {
+		writeErr(w, http.StatusBadRequest, "至少需要提供 name、pinned、remark、share_global_components 或 worker_count")
 		return
 	}
 	if request.WorkerCount != nil && (*request.WorkerCount < 0 || *request.WorkerCount > db.MaxTaskWorkerCount) {
@@ -68,7 +68,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		request.Remark = &remark
 	}
-	task, err := s.m.UpdateTaskMetadata(taskID, db.TaskPatch{Name: request.Name, Pinned: request.Pinned, Remark: request.Remark, ShareGlobalAssets: request.ShareGlobalAssets, WorkerCount: request.WorkerCount})
+	task, err := s.m.UpdateTaskMetadata(taskID, db.TaskPatch{Name: request.Name, Pinned: request.Pinned, Remark: request.Remark, ShareGlobalComponents: request.ShareGlobalComponents, WorkerCount: request.WorkerCount})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

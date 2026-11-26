@@ -896,6 +896,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/task-archives/delete/batch", s.deleteTaskArchivesBatch)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage", s.taskCoverage)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage-graph", s.taskCoverageGraph)
+	// Component data is read directly from the component store. This action only
+	// runs the read-only 组件梳理 assistant and leaves its report in a conversation.
+	mux.HandleFunc("POST /api/tasks/{id}/component-mapping", s.taskComponentMapping)
+	mux.HandleFunc("GET /api/tasks/{id}/component-mapping/status", s.taskComponentMappingStatus)
 	mux.HandleFunc("GET /api/tasks/{id}/poc", s.taskPocFiles)
 	// 反编译（IDA 无头导出）：任务内建 job / 查 job / 浏览函数，见 IOT-AUDIT-反编译集成方案.md。
 	mux.HandleFunc("POST /api/tasks/{id}/decompile", s.decompileCreate)
@@ -1765,25 +1769,25 @@ func truncateReply(s string) string {
 }
 
 type createTaskReq struct {
-	Schedule             *scheduleRequest `json:"schedule,omitempty"`
-	Name                 string           `json:"name,omitempty"` // 可选任务名称;省略/空=未命名
-	CategoryID           *int64           `json:"category_id,omitempty"`
-	Description          string           `json:"description"`
-	Goal                 string           `json:"goal"`
-	LLMProfileID         *int64           `json:"llm_profile_id,omitempty"`  // 指定运行本任务的 LLM 配置;省略/null=用激活配置
-	LLMProfileIDs        []int64          `json:"llm_profile_ids,omitempty"` // 有序任务级配置链;第一项初始生效
-	SourceTaskIDs        []string         `json:"source_task_ids,omitempty"` // 仅直接、只读继承的来源任务
-	CompanyIDs           []int64          `json:"company_ids,omitempty"`     // 关联企业范围并快照关联当前企业资产;不复制资产或强制生成意图
-	NoResultSeconds      int              `json:"no_result_seconds"`
-	NoResultMinFindings  int              `json:"no_result_min_findings"`
-	NoResultMinSeverity  string           `json:"no_result_min_severity"`
-	TimeoutSeconds       int              `json:"timeout_seconds"`             // 任务级超时(秒);0/省略=不限时
-	PlanHeartbeatSeconds int              `json:"plan_heartbeat_seconds"`      // planner 心跳触发间隔(秒);0/省略=默认600(10min);下限=默认=600,低于自动抬到600
-	SeedFirstIntent      *bool            `json:"seed_first_intent,omitempty"` // 创建时直接下发一条种子意图(内容=描述+目标),让 worker 免等首轮 planner 直接开跑;省略/null=默认关闭,走标准先规划再执行。显式传 true 才开(CTF 常一 work 解决时可省掉开跑前的 planner 轮)。
-	ShareGlobalAssets    bool             `json:"share_global_assets"`
-	CoverageEnabled      *bool            `json:"coverage_enabled,omitempty"` // 组件覆盖度功能;省略/null=默认开(true)。false=关闭覆盖度计算/展示/自动累积范围+隐藏 add_task_scope/list_untested_components。company 关联不受影响。
-	Remark               string           `json:"remark,omitempty"`           // 任务备注(最多2000字);空=无
-	WorkerCount          int              `json:"worker_count,omitempty"`     // 本任务 Worker 数;0/省略=用全局默认;上限50
+	Schedule              *scheduleRequest `json:"schedule,omitempty"`
+	Name                  string           `json:"name,omitempty"` // 可选任务名称;省略/空=未命名
+	CategoryID            *int64           `json:"category_id,omitempty"`
+	Description           string           `json:"description"`
+	Goal                  string           `json:"goal"`
+	LLMProfileID          *int64           `json:"llm_profile_id,omitempty"`  // 指定运行本任务的 LLM 配置;省略/null=用激活配置
+	LLMProfileIDs         []int64          `json:"llm_profile_ids,omitempty"` // 有序任务级配置链;第一项初始生效
+	SourceTaskIDs         []string         `json:"source_task_ids,omitempty"` // 仅直接、只读继承的来源任务
+	CompanyIDs            []int64          `json:"company_ids,omitempty"`     // 关联企业范围并快照关联当前企业资产;不复制资产或强制生成意图
+	NoResultSeconds       int              `json:"no_result_seconds"`
+	NoResultMinFindings   int              `json:"no_result_min_findings"`
+	NoResultMinSeverity   string           `json:"no_result_min_severity"`
+	TimeoutSeconds        int              `json:"timeout_seconds"`             // 任务级超时(秒);0/省略=不限时
+	PlanHeartbeatSeconds  int              `json:"plan_heartbeat_seconds"`      // planner 心跳触发间隔(秒);0/省略=默认600(10min);下限=默认=600,低于自动抬到600
+	SeedFirstIntent       *bool            `json:"seed_first_intent,omitempty"` // 创建时直接下发一条种子意图(内容=描述+目标),让 worker 免等首轮 planner 直接开跑;省略/null=默认关闭,走标准先规划再执行。显式传 true 才开(CTF 常一 work 解决时可省掉开跑前的 planner 轮)。
+	ShareGlobalComponents bool             `json:"share_global_components"`
+	CoverageEnabled       *bool            `json:"coverage_enabled,omitempty"` // 组件覆盖度功能;省略/null=默认开(true)。false=关闭覆盖度计算/展示/自动累积范围+隐藏 add_task_scope/list_untested_components。company 关联不受影响。
+	Remark                string           `json:"remark,omitempty"`           // 任务备注(最多2000字);空=无
+	WorkerCount           int              `json:"worker_count,omitempty"`     // 本任务 Worker 数;0/省略=用全局默认;上限50
 	// 上传固件拿到 sha 后写入 task_scope 的固件行并清空暂存。人填的允许覆盖，agent 只能补空。
 	FirmwareVendor  string `json:"firmware_vendor,omitempty"`
 	FirmwareVersion string `json:"firmware_version,omitempty"`
@@ -1875,10 +1879,10 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		NoResultSeconds: req.NoResultSeconds, NoResultMinFindings: req.NoResultMinFindings, NoResultMinSeverity: req.NoResultMinSeverity,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
-		CoverageEnabled:   req.CoverageEnabled,
-		ShareGlobalAssets: req.ShareGlobalAssets,
-		Remark:            remark,
-		WorkerCount:       req.WorkerCount,
+		CoverageEnabled:       req.CoverageEnabled,
+		ShareGlobalComponents: req.ShareGlobalComponents,
+		Remark:                remark,
+		WorkerCount:           req.WorkerCount,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -3814,7 +3818,7 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "task not found")
 			return
 		}
-		taskHosts, err = s.m.Assets().HostsByTaskWithSources(taskID)
+		taskHosts, err = s.m.pg.TaskTrafficHosts(taskID)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
@@ -3873,7 +3877,7 @@ func (s *Server) getTrafficHosts(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "task not found")
 			return
 		}
-		hosts, err = s.m.Assets().HostsByTaskWithSources(taskID)
+		hosts, err = s.m.pg.TaskTrafficHosts(taskID)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return

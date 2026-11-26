@@ -451,17 +451,17 @@ func TestFindingCaseListIncludesContextAndFilteredCounts(t *testing.T) {
 		Total           int `json:"total"`
 		MatchingReports int `json:"matching_reports"`
 		Items           []struct {
-			Case            *db.FindingCase   `json:"case"`
-			TaskDescription string            `json:"task_description"`
-			Assets          []FindingAssetDTO `json:"assets"`
-			AssetCount      int               `json:"asset_count"`
-			LastFoundAt     string            `json:"last_found_at"`
+			Case            *db.FindingCase       `json:"case"`
+			TaskDescription string                `json:"task_description"`
+			Components      []FindingComponentDTO `json:"components"`
+			ComponentCount  int                   `json:"component_count"`
+			LastFoundAt     string                `json:"last_found_at"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
-	if page.Total != 1 || page.MatchingReports != 1 || len(page.Items) != 1 || page.Items[0].Case.ID != cid || page.Items[0].Case.Count != 3 || page.Items[0].Case.Report != "" || page.Items[0].TaskDescription == "" || page.Items[0].LastFoundAt == "" || page.Items[0].Assets == nil {
+	if page.Total != 1 || page.MatchingReports != 1 || len(page.Items) != 1 || page.Items[0].Case.ID != cid || page.Items[0].Case.Count != 3 || page.Items[0].Case.Report != "" || page.Items[0].TaskDescription == "" || page.Items[0].LastFoundAt == "" || page.Items[0].Components == nil {
 		t.Fatalf("list payload %s", w.Body.String())
 	}
 }

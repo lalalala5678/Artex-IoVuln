@@ -22,7 +22,7 @@ func TestFindingStatsFiltersHTTP(t *testing.T) {
 			t.Fatalf("status=%d stats=%s", r.Code, r.Body)
 		}
 	}
-	r := request("GET", "/api/exploration/findings/stats?"+filter+"&asset_scope=__none__", "")
+	r := request("GET", "/api/exploration/findings/stats?"+filter+"&component_scope=__none__", "")
 	if r.Code != 200 {
 		t.Fatal(r.Code, r.Body)
 	}

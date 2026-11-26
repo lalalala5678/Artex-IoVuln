@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -209,6 +210,8 @@ var builtinAgents = []builtinAgent{
 	}, false, nil},
 	// Auto:内置「平台操作」agent。不参与渗透编排循环,经对话页驱动,用工具操作平台。
 	{"auto", "Auto", "assistant", "平台操作助手：用工具管理任务(建/看/暂停/给提示)与组件，并可创建/修改 skill、自定义工具、MCP。", nil, false, nil},
+	// Component mapper: read-only assistant used by the task's 组件梳理 action and component views.
+	{"component_mapper", "组件梳理", "assistant", "组件梳理助手：基于真实组件数据梳理本任务组件的暴露面与启动/依赖关系，不凭空推断连接。", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
 	{"pentest", "渗透测试", "assistant", "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。", nil, true, intp(0)},
 	// auditor:内置「漏洞判重审计」agent。按批次工作(一批新漏洞一个会话,会话内可多次合并),
@@ -319,6 +322,17 @@ ON CONFLICT (name) DO NOTHING`,
 		`["@playwright/mcp","--headless"]`); err != nil {
 		return fmt.Errorf("seed browser mcp: %w", err)
 	}
+	// Seed the REA static reverse-engineering MCP (npm package rea-agents, stdio via
+	// `rea mcp`) once; its tools are gated by the `rea-reverse` skill (mcps: REA).
+	// Insert only if absent so user edits survive restarts. It is enabled only when
+	// the `rea` binary is on this host's PATH: an install without REA must not try to
+	// spawn it (the user can enable the row later in the UI).
+	if _, err := d.Exec(`
+INSERT INTO mcp_servers(name, transport, command, args, env, enabled)
+VALUES ('REA', 'stdio', 'rea', '["mcp"]', '{}', $1)
+ON CONFLICT (name) DO NOTHING`, reaAvailable()); err != nil {
+		return fmt.Errorf("seed rea mcp: %w", err)
+	}
 	if err := d.seedBuiltinSkillVisibility(); err != nil {
 		return fmt.Errorf("seed skill visibility: %w", err)
 	}
@@ -337,6 +351,14 @@ ON CONFLICT (name) DO NOTHING`,
 	return nil
 }
 
+// reaAvailable reports whether the `rea` executable (npm package rea-agents) can be
+// found on this host's PATH. It decides only the initial enabled flag of the seeded
+// REA MCP server; the lookup is not repeated on later starts (ON CONFLICT DO NOTHING).
+func reaAvailable() bool {
+	_, err := exec.LookPath("rea")
+	return err == nil
+}
+
 // builtinSkillVisibility maps a shipped skill's directory name → the built-in
 // agent keys that should see it by default. The skill FILES themselves live on the
 // filesystem (SkillDir, loaded by norma at runtime); DB only carries this visibility
@@ -350,6 +372,9 @@ var builtinSkillVisibility = map[string][]string{
 	"iot-protocols": {"auto", "pentest", "worker"},
 	// ARTEX 投毒后门检测/验证 skill（登录接口 captcha 未授权 RCE）。
 	"artex-auth-rce": {"auto", "pentest", "worker"},
+	// REA 静态逆向（二进制/固件容器加固与结构分析；工具由 rea-reverse skill 经 mcps: REA 门控）：
+	// 默认绑给执行类 agent，与上面的 IoT skill 一致。
+	"rea-reverse": {"auto", "pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default

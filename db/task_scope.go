@@ -475,6 +475,8 @@ func (s *ComponentStore) CoverageEnabled(taskID int64) bool {
 }
 
 // TaskCoverage computes component mining coverage for one task.
+// 分母/分子都取任务的实时可见组件（visibleComponentsCTE）：本任务及直接来源任务的组件，
+// 任务开启共享后是整个组件库。
 func (s *ComponentStore) TaskCoverage(taskID, _ int64) (*Coverage, error) {
 	cov := &Coverage{Enabled: s.CoverageEnabled(taskID)}
 	if taskID <= 0 {
@@ -483,14 +485,16 @@ func (s *ComponentStore) TaskCoverage(taskID, _ int64) (*Coverage, error) {
 	if !cov.Enabled {
 		return cov, nil
 	}
-	rows, err := s.db.Query(`
+	args := []any{}
+	from, scope := visibleComponentScope(taskID, &args)
+	rows, err := s.db.Query(from+`
 SELECT type,
        count(*) FILTER (WHERE status <> 'ignored') AS total,
        count(*) FILTER (WHERE status = 'completed') AS tested
 FROM components
-WHERE $1 = ANY(task_ids)
+WHERE `+scope+`
 GROUP BY type
-ORDER BY type`, taskID)
+ORDER BY type`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -525,16 +529,51 @@ func (s *ComponentStore) ListTaskScopeWithSources(taskID int64) ([]TaskScope, er
 	return s.ListTaskScope(taskID)
 }
 
-// ListUntestedComponents returns components of a task that are still pending/running.
+// TaskTrafficHosts 返回任务流量标签页的主机范围：本任务及其直接来源任务（task_relations，
+// 不递归）的 task_scope 里 kind='device' 行的靶机 IP（host(net)），小写、去重、排序。
+// 组件没有主机维度，任务范围的流量只能按「这个任务登记了哪些靶机」来收窄；流量记录本身仍是
+// 全局的、不随任务复制。这是只读的展示口径，任务删除时的流量清理不走这里
+// （见 hostsForTaskDeletion）。
+func (d *DB) TaskTrafficHosts(taskID int64) ([]string, error) {
+	ids := []int64{taskID}
+	sources, err := d.TaskSourceIDs(taskID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.Query(`SELECT DISTINCT lower(host(net)) FROM task_scope
+WHERE kind='device' AND net IS NOT NULL AND task_id = ANY($1::bigint[])
+ORDER BY 1`, append(ids, sources...))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	hosts := []string{}
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return nil, err
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts, rows.Err()
+}
+
+// ListUntestedComponents returns visible components of a task that are still pending/running
+// （可见范围见 visibleComponentsCTE：本任务及直接来源任务的组件，开启共享后是整个组件库）。
 func (s *ComponentStore) ListUntestedComponents(taskID, _ int64, typ string, limit, offset int) ([]CoverageComponent, int, error) {
-	where := `$1 = ANY(task_ids) AND status IN ('pending','running')`
-	args := []any{taskID}
+	args := []any{}
+	from, scope := visibleComponentScope(taskID, &args)
+	where := "TRUE"
+	if scope != "" {
+		where += " AND " + scope
+	}
+	where += ` AND status IN ('pending','running')`
 	if typ != "" {
 		args = append(args, typ)
 		where += fmt.Sprintf(" AND type = $%d", len(args))
 	}
 	var total int
-	if err := s.db.QueryRow("SELECT count(*) FROM components WHERE "+where, args...).Scan(&total); err != nil {
+	if err := s.db.QueryRow(from+"SELECT count(*) FROM components WHERE "+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	if limit <= 0 {
@@ -544,7 +583,7 @@ func (s *ComponentStore) ListUntestedComponents(taskID, _ int64, typ string, lim
 		offset = 0
 	}
 	args = append(args, limit, offset)
-	rows, err := s.db.Query("SELECT id, type, component_name FROM components WHERE "+where+
+	rows, err := s.db.Query(from+"SELECT id, type, component_name FROM components WHERE "+where+
 		fmt.Sprintf(" ORDER BY type, component_name LIMIT $%d OFFSET $%d", len(args)-1, len(args)), args...)
 	if err != nil {
 		return nil, 0, err
