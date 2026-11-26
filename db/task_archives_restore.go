@@ -84,6 +84,11 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	if _, err := tx.Exec(`DELETE FROM findings WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
+	// The task's finding cases are in the package. Leaving them here would keep an empty,
+	// retired case for every folder of the task, with the archive's own deletions in its history.
+	if err := deleteFindingCasesTx(tx, taskID); err != nil {
+		return err
+	}
 	for _, statement := range []struct {
 		query string
 		args  []any
@@ -188,9 +193,10 @@ func (d *DB) restoreTaskArchive(
 	}
 	var taskID, expID int64
 	var state string
-	if err := tx.QueryRow(`SELECT archive.task_id,task.exploration_id,archive.state
+	var archivedAt sql.NullTime
+	if err := tx.QueryRow(`SELECT archive.task_id,task.exploration_id,archive.state,archive.archived_at
 FROM task_archives archive JOIN tasks task ON task.id=archive.task_id
-WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state); err != nil {
+WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state, &archivedAt); err != nil {
 		return nil, err
 	}
 	if state != Restoring || taskID != snapshot.TaskID || expID != snapshot.ExplorationID {
@@ -277,6 +283,16 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	}
 	if err := restoreFindingTrafficTx(tx, snapshot); err != nil {
 		return nil, fmt.Errorf("restore finding traffic: %w", err)
+	}
+	if warning, err := restoreFindingCasesTx(tx, taskID, remappedTables, archivedAt); err != nil {
+		return nil, err
+	} else {
+		warnings = append(warnings, warning...)
+	}
+	if warning, err := restoreFindingRetestsTx(tx, taskID, remappedTables); err != nil {
+		return nil, err
+	} else {
+		warnings = append(warnings, warning...)
 	}
 	if streamedLLMRecords != "" {
 		count, err := insertArchiveJSONSequenceRows(tx, "llm_records", llmRecords)
@@ -409,6 +425,9 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 		"task_intelligence": true, "task_constraints": true, "activity": true, "task_component_links": true, "findings": true,
 		"llm_records": true, "llm_usage": true, "skill_usage": true, "tool_usage": true,
 		"side_question_sessions": true, "side_question_requests": true,
+		"finding_cases": true, "finding_case_members": true, "finding_case_events": true,
+		"finding_case_suggestions": true, "finding_case_suggestion_members": true, "finding_case_blocks": true,
+		"finding_retests": true, "finding_retest_recordings": true,
 	}
 	if !allowed[table] {
 		return fmt.Errorf("archive restore table %q is not allowed", table)
@@ -854,7 +873,10 @@ var archiveRestoredTables = map[string]bool{
 	"task_intelligence": true, "finding_traffic_bindings": true, "traffic_evidence_snapshots": true,
 	"llm_records": true, "llm_usage": true, "skill_usage": true, "tool_usage": true,
 	"intercept_pending": true, "side_question_sessions": true, "side_question_requests": true,
-	"components": true,
+	"components":    true,
+	"finding_cases": true, "finding_case_members": true, "finding_case_events": true,
+	"finding_case_suggestions": true, "finding_case_suggestion_members": true, "finding_case_blocks": true,
+	"finding_retests": true, "finding_retest_recordings": true,
 }
 
 // normalizeLegacyAssetArchive adapts a task archive written by RuoJi6/ARTEX (the network-asset

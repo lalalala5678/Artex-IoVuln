@@ -525,7 +525,8 @@ func TestTaskArchiveRestoreFromAssetEraArchive(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
-	defer d.Close()
+	// Closed through t.Cleanup so the cleanups registered below still have the connection.
+	t.Cleanup(func() { _ = d.Close() })
 	name := fmt.Sprintf("asset-era-archive-%d", time.Now().UnixNano())
 	task, err := d.CreateTaskWithOptions("asset era archive", "goal", TaskCreateOptions{Name: name, ShareGlobalComponents: true})
 	if err != nil {

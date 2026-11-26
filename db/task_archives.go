@@ -591,6 +591,16 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		{"task_scope", `SELECT * FROM task_scope WHERE task_id=$1 ORDER BY id`, []any{taskID}},
 		{"findings", `SELECT * FROM findings WHERE task_id=$1 ORDER BY id`, []any{taskID}},
 		{"task_intelligence", `SELECT * FROM task_intelligence WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		// 漏洞案例随任务走：案例、成员、历史、待确认的归并建议、成员明细与人工否决的配对。
+		{"finding_cases", `SELECT c.* FROM finding_cases c WHERE c.id IN (` + findingArchiveCaseQuery + `) ORDER BY c.id`, []any{taskID}},
+		{"finding_case_members", `SELECT m.* FROM finding_case_members m JOIN findings f ON f.id=m.finding_id WHERE f.task_id=$1 ORDER BY m.finding_id`, []any{taskID}},
+		{"finding_case_events", `SELECT e.* FROM finding_case_events e WHERE e.case_id IN (` + findingArchiveCaseQuery + `) ORDER BY e.id`, []any{taskID}},
+		{"finding_case_suggestions", `SELECT * FROM finding_case_suggestions WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"finding_case_suggestion_members", `SELECT sm.* FROM finding_case_suggestion_members sm JOIN finding_case_suggestions s ON s.id=sm.suggestion_id WHERE s.task_id=$1 ORDER BY sm.suggestion_id, sm.finding_id`, []any{taskID}},
+		{"finding_case_blocks", `SELECT b.* FROM finding_case_blocks b WHERE b.left_id IN (SELECT id FROM findings WHERE task_id=$1) ORDER BY b.left_id, b.right_id`, []any{taskID}},
+		// 漏洞复测的历史与录屏元数据同理（录屏文件在任务目录里，随文件进包）。
+		{"finding_retests", `SELECT r.* FROM finding_retests r JOIN findings f ON f.id=r.finding_id WHERE f.task_id=$1 ORDER BY r.id`, []any{taskID}},
+		{"finding_retest_recordings", `SELECT * FROM finding_retest_recordings WHERE task_id=$1 ORDER BY id`, []any{taskID}},
 		{"finding_traffic_bindings", `SELECT b.* FROM finding_traffic_bindings b JOIN findings f ON f.id=b.finding_id WHERE f.task_id=$1 ORDER BY b.finding_id,b.position,b.id`, []any{taskID}},
 		{"traffic_evidence_snapshots", `SELECT s.* FROM traffic_evidence_snapshots s WHERE EXISTS(SELECT 1 FROM finding_traffic_bindings b JOIN findings f ON f.id=b.finding_id WHERE b.snapshot_id=s.id AND f.task_id=$1) ORDER BY s.id`, []any{taskID}},
 		{"llm_records", `SELECT * FROM llm_records WHERE COALESCE(task_id,'')=$1 ORDER BY id`, []any{strconv.FormatInt(taskID, 10)}},
