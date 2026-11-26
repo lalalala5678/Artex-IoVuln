@@ -9,7 +9,7 @@ const shippedNames: Record<string, string[]> = {
   mainagent: ["主", "主 Agent"],
   worker: ["执行", "Work Agent"],
   auto: ["Auto"],
-  asset_mapper: ["资产梳理"],
+  component_mapper: ["组件梳理"],
   pentest: ["渗透测试"],
   retester: ["漏洞复测"],
 };

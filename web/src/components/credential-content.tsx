@@ -312,7 +312,7 @@ export function CredentialTrafficViewer({
   trafficId,
   onClose,
 }: {
-  scope: "tasks" | "assets";
+  scope: "tasks" | "components";
   scopeId: string;
   item: TaskIntelligence | null;
   trafficId: string | null;

@@ -69,7 +69,7 @@ export interface Task {
   source_task_ids?: string[]; // directly related tasks inherited as read-only context
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
   company_ids?: number[]; // associated company scopes
-  share_global_assets?: boolean; // opt-in global asset visibility; default false
+  share_global_components?: boolean; // opt-in global component visibility; default false
   coverage_enabled?: boolean; // 组件覆盖度功能开关(创建时定,默认开)；false=不计算/不展示覆盖度
 }
 
@@ -467,36 +467,7 @@ export interface Finding {
   source_task_id?: string;
   inherited?: boolean;
   components?: FindingComponent[];
-  // 判重审计:本行由哪几条旧漏洞整合而来(仅详情接口返回);audited_at/audit_result 是审计结论。
-  merged_from?: FindingMergedFrom[];
-  audited_at?: string;
-  audit_result?: string;
   ts: string;
-}
-
-// FindingMergedFrom 是合并前的旧漏洞快照(merged_from),只用于详情页展示「整合自 N 条」。
-export interface FindingMergedFrom {
-  id: string;
-  task_id?: string;
-  vulnclass?: string;
-  name?: string;
-  severity?: Severity;
-  status?: FindingStatus;
-  summary?: string;
-  worker?: string;
-  ts?: string;
-}
-
-// AuditQueueStatus 是任务的判重队列进度:pending=排队条数,running=是否正在跑一批。
-export interface AuditQueueStatus {
-  pending: number;
-  running: boolean;
-  done?: number; // 已处理条数
-  total?: number; // 本轮目标总数
-  batches_done?: number;
-  batches_total?: number;
-  // window_left 是 10 秒静默窗口的剩余秒数（0/缺省=没有待开批的窗口）。
-  window_left?: number;
 }
 
 // FindingsPage 是发现列表的服务端分页响应。
@@ -803,7 +774,7 @@ export interface LogLine {
   text: string;
 }
 
-export type SessionRole = "mainagent" | "planner" | "auditor" | "worker" | "system";
+export type SessionRole = "mainagent" | "planner" | "worker" | "system";
 export type SessionStatus = "running" | "paused" | "done" | "blocked" | "exhausted" | "pending" | "stopped" | "deleted";
 
 // Daily token aggregate bucket (GET /api/tokens/daily).
@@ -968,7 +939,6 @@ export interface Settings {
   task_auto_title_enabled: boolean; // Agent 创建任务时自动生成任务名称
   chat_auto_title_enabled: boolean; // 对话首条消息后自动生成会话标题
   agent_traffic_binding: boolean; // Agent 自动绑定流量证据，默认关闭；不影响人工绑定
-  finding_audit_enabled?: boolean; // 漏洞判重审计总开关，默认开启；关闭后不起新批次
   llm_record: boolean; // LLM 录制开关（默认关）；关闭时不记录任何 LLM 调用
   // Web search. brave_key_set / tavily_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
@@ -1772,8 +1742,8 @@ export interface FindingCase {
 export interface FindingCaseListRow {
   task_name?: string;
   task_description?: string;
-  assets?: FindingAsset[];
-  asset_count?: number;
+  components?: FindingComponent[];
+  component_count?: number;
   last_found_at?: string;
   case?: FindingCase | null;
   finding?: Finding;
@@ -1867,7 +1837,7 @@ export interface TaskIntelligence {
   evidence: string;
   confidence: "observed" | "inferred";
   status: string;
-  asset_ids: number[];
+  component_ids: number[];
   worker: string;
   created_at: string;
   updated_at: string;

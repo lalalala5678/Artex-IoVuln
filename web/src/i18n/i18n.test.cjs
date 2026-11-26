@@ -37,6 +37,10 @@ const { resolveLocale } = loadSource("config.ts");
 const { localizedError } = loadSource("errors.ts");
 const { matchesSettingsQuery } = loadSource("settings-search.ts");
 const { useLiveTranslation } = loadSource("use-live-translation.ts");
+// ARTEX-IOT's UI is not translated (decision 14). The allowlist holds the Chinese display strings
+// that are hardcoded on purpose; a hardcoded string is accepted only on exact match after trim.
+const untranslatedZh = new Set(JSON.parse(fs.readFileSync(path.join(__dirname, "untranslated-zh.json"), "utf8")));
+const HAN = /[\u3400-\u9fff]/u;
 
 test("translation resources are complete and preserve interpolation parameters", () => {
   assert.deepEqual(Object.keys(resources.en.translation).sort(), Object.keys(resources["zh-CN"].translation).sort());
@@ -169,7 +173,7 @@ test("migrated pages reference existing keys and contain no hardcoded Chinese di
         );
       }
       if (ts.isJsxText(node) || ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-        assert.equal(/[\u3400-\u9fff]/u.test(node.text), false, `${file}: ${node.text.trim()}`);
+        if (HAN.test(node.text)) assert.ok(untranslatedZh.has(node.text.trim()), `${file}: ${node.text.trim()}`);
       }
       ts.forEachChild(node, visit);
     };

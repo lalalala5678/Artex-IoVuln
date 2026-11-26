@@ -74,7 +74,7 @@ import {
 const FINDING_LIST_PREFERENCE_KEY = "artex_finding_list_preferences";
 
 // 列表视图:flat = 跨任务平铺大表(默认);grouped = 按任务分组折叠;
-// asset = 左侧组件树 + 右侧该子树下的发现。
+// component = 左侧组件树 + 右侧该子树下的发现。
 type FindingView = "cases" | "flat" | "grouped" | "component";
 
 const FINDING_VIEWS: FindingView[] = ["cases", "flat", "grouped", "component"];

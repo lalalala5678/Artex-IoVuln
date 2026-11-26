@@ -85,6 +85,18 @@ function visible(html) {
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ");
 }
+// ARTEX-IOT's UI is not translated (decision 14). Before a no-Han assertion, remove the allowlisted
+// hardcoded Chinese strings from the rendered English text, longest first.
+const untranslatedZh = JSON.parse(fs.readFileSync(path.join(__dirname, "untranslated-zh.json"), "utf8"))
+  .slice()
+  .sort((a, b) => b.length - a.length);
+const untranslatedZhSet = new Set(untranslatedZh);
+const HAN = /[\p{Script=Han}]/u;
+function withoutUntranslated(text) {
+  let rest = text;
+  for (const s of untranslatedZh) if (rest.includes(s)) rest = rest.split(s).join("");
+  return rest;
+}
 // These checks execute real components in Node. Navigation and styles are
 // replaced. They validate rendering, not browser clicks or post-fetch behavior.
 test("all main pages render English fixed labels and switch back", async () => {
@@ -95,14 +107,16 @@ test("all main pages render English fixed labels and switch back", async () => {
     route = "/" + f.replace("/page.tsx", "");
     const Page = load(main + "/" + f).default;
     await i18n.changeLanguage("en");
-    const english = visible(render(Page));
-    assert.doesNotMatch(english, /[\p{Script=Han}]/u, `${route}: ${english}`);
-    assert.doesNotMatch(english, /screen\.[a-z\d]{14}/, route);
+    const rendered = visible(render(Page));
+    const english = withoutUntranslated(rendered);
+    assert.doesNotMatch(english, HAN, `${route}: ${english}`);
+    assert.doesNotMatch(rendered, /screen\.[a-z\d]{14}/, route);
     await i18n.changeLanguage("zh-CN");
     const chinese = visible(render(Page));
+    // Nothing translatable is left on a page that is entirely ARTEX-IOT.
     if (english.trim()) assert.notEqual(chinese, english, route);
     await i18n.changeLanguage("en");
-    assert.equal(visible(render(Page)), english, route);
+    assert.equal(visible(render(Page)), rendered, route);
   }
 });
 test("all task detail tabs render their English fixed UI", async () => {
@@ -124,10 +138,10 @@ test("all task detail tabs render their English fixed UI", async () => {
   ]) {
     const Component = load(base + `/src/app/(main)/function/tasks/detail/_tabs/${file}-tab.tsx`)[name];
     const html = visible(render(Component, { taskId: "1", task: { id: "1", status: "done" }, active: true }));
-    assert.doesNotMatch(html, /[\p{Script=Han}]/u, `${name}: ${html}`);
+    assert.doesNotMatch(withoutUntranslated(html), HAN, `${name}: ${html}`);
   }
   const { IntelligencePanel } = load(base + "/src/components/intelligence-panel.tsx");
-  assert.doesNotMatch(visible(render(IntelligencePanel, { scope: "tasks", scopeId: "1" })), /[\p{Script=Han}]/u);
+  assert.doesNotMatch(withoutUntranslated(visible(render(IntelligencePanel, { scope: "tasks", scopeId: "1" }))), HAN);
 });
 
 test("intelligence renders real preview responses, populated records and localized errors", async () => {
@@ -150,7 +164,7 @@ test("intelligence renders real preview responses, populated records and localiz
       evidence: "Original evidence",
       confidence: "observed",
       status: ["unverified", "pending", "suspected"][i],
-      asset_ids: [],
+      component_ids: [],
       worker: "worker",
       created_at: "2026-11-10T12:30:00Z",
       updated_at: "2026-11-10T12:30:00Z",
@@ -283,7 +297,7 @@ test("populated findings translate actions and headers while retaining original 
   const english = visible(render(FindingsTable, props));
   for (const word of ["Finding name", "Retest", "Investigate", "Original title", "原始 AI 发现内容"])
     assert.ok(english.includes(word), word);
-  assert.doesNotMatch(english.replaceAll("原始 AI 发现内容", ""), /[\p{Script=Han}]/u);
+  assert.doesNotMatch(withoutUntranslated(english.replaceAll("原始 AI 发现内容", "")), HAN);
   await i18n.changeLanguage("zh-CN");
   assert.match(visible(render(FindingsTable, props)), /漏洞名称/);
 });
@@ -324,11 +338,13 @@ test("every fixed UI key resolves and English resources contain no untranslated 
           ts.isStringLiteral(n.arguments[0])
         )
           assert.ok(resources.en.translation[n.arguments[0].text], `${file}: ${n.arguments[0].text}`);
-        if (ts.isJsxText(n) && /[\p{Script=Han}]/u.test(n.text))
+        if (ts.isJsxText(n) && HAN.test(n.text)) {
+          const text = n.text.trim();
           assert.ok(
-            file.endsWith("/language-switcher.tsx") && n.text.trim() === "简体中文",
-            `${file}: ${n.text.trim()}`,
+            (file.endsWith("/language-switcher.tsx") && text === "简体中文") || untranslatedZhSet.has(text),
+            `${file}: ${text}`,
           );
+        }
         ts.forEachChild(n, walk);
       };
       walk(tree);

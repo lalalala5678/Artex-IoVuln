@@ -14,7 +14,6 @@ import type {
   AgentTrigger,
   ArchiveBatchItem,
   Audit,
-  AuditQueueStatus,
   BatchCategoryItem,
   BatchControlItem,
   ChatAttachment,
@@ -540,7 +539,7 @@ export const api = {
     noResultMinSeverity?: "" | "low" | "medium" | "high" | "critical";
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
-    shareGlobalAssets?: boolean;
+    shareGlobalComponents?: boolean;
     coverageEnabled?: boolean;
     workerCount?: number;
     firmwareVendor?: string;
@@ -564,7 +563,7 @@ export const api = {
       no_result_min_severity: input.noResultMinSeverity ?? "",
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = 后端归一到默认 600(10min)
-      share_global_assets: input.shareGlobalAssets ?? false,
+      share_global_components: input.shareGlobalComponents ?? false,
       coverage_enabled: input.coverageEnabled ?? true, // 默认开;false=关闭组件覆盖度功能
       worker_count: input.workerCount ?? 0, // 0 = 用全局默认 workers
       schedule: input.schedule ? schedulePayload(input.schedule) : undefined,
@@ -583,7 +582,13 @@ export const api = {
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (
     id: string,
-    input: { name?: string; pinned?: boolean; remark?: string; share_global_assets?: boolean; worker_count?: number },
+    input: {
+      name?: string;
+      pinned?: boolean;
+      remark?: string;
+      share_global_components?: boolean;
+      worker_count?: number;
+    },
   ) => patch<Task>(`/tasks/${id}`, input),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
@@ -686,10 +691,15 @@ export const api = {
     }>(`/tasks/${id}/coverage`),
   // 组件覆盖图：组件类型分组 → 组件，两层，含 tested/in_scope/statuspe。
   taskCoverageGraph: (id: string) => get<CoverageGraphData>(`/tasks/${id}/coverage-graph`),
-  startTopologyMapping: (id: string) =>
-    post<{ status: string; agent_key: string; conversation_id: number }>(`/tasks/${id}/topology-mapping`, {}),
-  topologyMappingStatus: (id: string) =>
-    get<{ running: boolean; conversation_id?: number }>(`/tasks/${id}/topology-mapping/status`),
+  // 组件梳理：component_mapper Agent 基于本任务的真实组件数据出一份梳理报告（202 受理），
+  // 结果是对话回复，在聊天页阅读；不回写覆盖图。
+  componentMapping: (id: string) =>
+    post<{ status: "accepted"; agent_key: "component_mapper"; conversation_id: number }>(
+      `/tasks/${id}/component-mapping`,
+      {},
+    ),
+  componentMappingStatus: (id: string) =>
+    get<{ running: boolean; conversation_id?: number }>(`/tasks/${id}/component-mapping/status`),
   // 全局 llm_usage 聚合（仪表盘新版 token 视图）：按 profile 总量 + 按天分桶。
   usageStats: (days = 365) => get<UsageStats>(`/tokens/usage?days=${days}`),
   // ---- 目标管理（总览）----
@@ -1135,14 +1145,6 @@ export const api = {
     }
     await saveBlobResponse(r, `findings-${Date.now()}.zip`);
   },
-  // ---- 判重审计 ----
-  // auditFinding 把单条漏洞强制送审(忽略 audited_at);auditTaskFindings 把整任务在
-  // 处理的漏洞按批送审;auditTaskStatus 取队列进度,供页面轮询展示。
-  auditFinding: (id: string) => post<{ queued: boolean; finding_id: number }>(`/exploration/findings/${id}/audit`),
-  auditTaskFindings: (taskId: string) =>
-    // note: 幂等分支会返回 note="该任务已在判重中"，页面据此换文案。
-    post<{ queued: number; note?: string }>(`/tasks/${taskId}/audit`),
-  auditTaskStatus: (taskId: string) => get<AuditQueueStatus>(`/tasks/${taskId}/audit/status`),
   getFinding: (id: string, contextTaskId?: string) =>
     get<Finding>(
       `/exploration/findings/${id}${contextTaskId ? `?context_task=${encodeURIComponent(contextTaskId)}` : ""}`,
@@ -1403,7 +1405,7 @@ export const api = {
   trafficDeleteAll: () => del<{ deleted: number; reclaimed: number }>(`/traffic/all`),
 
   // ---- app settings (runtime toggles) ----
-  intelligence: (scope: "tasks" | "assets", id: string, query: URLSearchParams) =>
+  intelligence: (scope: "tasks" | "components", id: string, query: URLSearchParams) =>
     get<IntelligencePage>(`/${scope}/${id}/intelligence?${query.toString()}`).then((page) => {
       if (
         !page ||
@@ -1423,13 +1425,13 @@ export const api = {
       }
       return page;
     }),
-  intelligenceDetail: (scope: "tasks" | "assets", id: string, intelligenceId: number) =>
+  intelligenceDetail: (scope: "tasks" | "components", id: string, intelligenceId: number) =>
     get<TaskIntelligence>(`/${scope}/${id}/intelligence/${intelligenceId}`),
   updateIntelligence: (taskId: number, intelligenceId: number, status: string) =>
     patch<{ updated: boolean }>(`/tasks/${taskId}/intelligence/${intelligenceId}`, { status }),
   retryCredentials: (taskId: number, intelligenceId: number) =>
     post<{ queued: boolean }>(`/tasks/${taskId}/intelligence/${intelligenceId}/credentials/retry`),
-  credentialTraffic: (scope: "tasks" | "assets", scopeId: string, intelligenceId: number, trafficId: string) =>
+  credentialTraffic: (scope: "tasks" | "components", scopeId: string, intelligenceId: number, trafficId: string) =>
     get<CredentialTrafficDetail>(
       `/${scope}/${scopeId}/intelligence/${intelligenceId}/traffic/${encodeURIComponent(trafficId)}`,
     ),

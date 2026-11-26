@@ -58,7 +58,8 @@ function conversationHref(item: TaskIntelligence) {
   return `/function/tasks/detail?id=${item.task_id}&tab=sessions${item.source_session ? `&session=${encodeURIComponent(item.source_session)}` : ""}`;
 }
 
-function AssetLinks({ ids, onNavigate }: { ids: number[]; onNavigate?: () => void }) {
+// 组件页不读 query 参数，链接只落到组件库本身（不带组件 id）。
+function ComponentLinks({ ids, onNavigate }: { ids: number[]; onNavigate?: () => void }) {
   const { ui } = useUITranslation();
 
   return ids.length ? (
@@ -66,7 +67,7 @@ function AssetLinks({ ids, onNavigate }: { ids: number[]; onNavigate?: () => voi
       {ids.map((id) => (
         <Link
           key={id}
-          href={`/function/assets?asset=${id}`}
+          href="/function/components"
           onClick={onNavigate}
           className="underline underline-offset-2"
           aria-label={ui("screen.8b0c30275a36e5", { v0: id })}
@@ -85,7 +86,7 @@ export function IntelligencePanel({
   scopeId,
   onNavigate,
 }: {
-  scope: "tasks" | "assets";
+  scope: "tasks" | "components";
   scopeId: string;
   onNavigate?: () => void;
 }) {
@@ -329,7 +330,7 @@ export function IntelligencePanel({
                       </div>
                     </TableCell>
                     <TableCell className="align-top whitespace-normal [overflow-wrap:anywhere]">
-                      <AssetLinks ids={item.asset_ids} onNavigate={navigate} />
+                      <ComponentLinks ids={item.component_ids} onNavigate={navigate} />
                     </TableCell>
                     <TableCell className="align-top whitespace-normal text-xs">{time(item.created_at, ui)}</TableCell>
                     <TableCell className="align-top whitespace-normal [overflow-wrap:anywhere]">
@@ -471,7 +472,7 @@ export function IntelligencePanel({
               <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
                 <span>
                   {ui("screen.13a873aee6bb65")}
-                  <AssetLinks ids={selected.asset_ids} onNavigate={navigate} />
+                  <ComponentLinks ids={selected.component_ids} onNavigate={navigate} />
                 </span>
                 <span>
                   {ui("screen.6b9e2700d43205")}

@@ -11,7 +11,6 @@ import {
   DownloadIcon,
   FileTextIcon,
   Loader2Icon,
-  RefreshCwIcon,
   ShieldAlertIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -96,7 +95,6 @@ function FindingDetailInner() {
   const title = finding?.name || finding?.vulnclass || ui("screen.54b89f90127458");
   // 产物下载：一个 finding 一个包（只含这条漏洞的东西）。
   const [downloadOpen, setDownloadOpen] = React.useState(false);
-  const [auditing, setAuditing] = React.useState(false);
 
   const load = React.useCallback(() => {
     if (!id) {
@@ -112,20 +110,6 @@ function FindingDetailInner() {
   React.useEffect(() => {
     load();
   }, [load]);
-
-  // 重新判重：把这条漏洞强制送进审计队列（忽略此前的审计结论），由审计 Agent 复查重复。
-  const reaudit = React.useCallback(async () => {
-    if (!finding || auditing) return;
-    setAuditing(true);
-    try {
-      await api.auditFinding(finding.id);
-      toast.success(`#${finding.id} 已加入判重队列，10 秒后开跑，稍后刷新查看结果`);
-    } catch (e) {
-      toast.error("送审判重失败：" + (e as Error).message);
-    } finally {
-      setAuditing(false);
-    }
-  }, [auditing, finding]);
 
   const changeSeverity = React.useCallback(
     async (next: Severity) => {
@@ -184,7 +168,6 @@ function FindingDetailInner() {
         <p className="text-muted-foreground">
           {loaded ? ui("screen.ffa4db03812c67", { v0: id }) : ui("screen.4927a53bcc886a")}
         </p>
-        {loaded && <p className="max-w-md text-xs text-muted-foreground">{ui("screen.40c115980f45af")}</p>}
         {loaded && (
           <Button asChild variant="outline">
             <Link href={backHref}>
@@ -255,23 +238,6 @@ function FindingDetailInner() {
                 {finding.source_task_id} {ui("screen.8feecd4f35005e")}
               </Badge>
             )}
-            {finding.audited_at && (
-              <Badge
-                variant="outline"
-                className={
-                  finding.audit_result === "error"
-                    ? "text-destructive"
-                    : finding.audit_result === "skipped"
-                      ? "text-muted-foreground"
-                      : undefined
-                }
-                title={`审计时间 ${fmtTime(finding.audited_at, ui)}${
-                  finding.audit_result === "skipped" ? "｜已跳过（未参与判重，可重新判重）" : ""
-                }${finding.audit_result === "error" ? "｜判重失败（可重新判重）" : ""}`}
-              >
-                {AUDIT_RESULT_LABEL[finding.audit_result ?? ""] ?? "已判重"}
-              </Badge>
-            )}
             <div className="ml-auto flex items-center gap-1">
               <Button
                 type="button"
@@ -283,18 +249,6 @@ function FindingDetailInner() {
               >
                 <DownloadIcon className="size-3.5" />
                 下载产物
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-7 gap-1 px-2 text-xs"
-                onClick={reaudit}
-                disabled={auditing}
-                title="让审计 Agent 复查这条漏洞是否与其他条目重复；重复的会合并成一条新漏洞"
-              >
-                <RefreshCwIcon className={auditing ? "size-3.5 animate-spin" : "size-3.5"} />
-                重新判重
               </Button>
             </div>
           </div>
@@ -321,40 +275,6 @@ function FindingDetailInner() {
                     </p>
                   </CardContent>
                 </Card>
-                {finding.merged_from && finding.merged_from.length > 0 && (
-                  <Card>
-                    <CardHeader>
-                      <CardTitle className="text-sm">整合自 {finding.merged_from.length} 条</CardTitle>
-                    </CardHeader>
-                    <CardContent className="flex flex-col divide-y">
-                      {finding.merged_from.map((m) => (
-                        <div key={m.id} className="flex items-start justify-between gap-3 py-2 first:pt-0 last:pb-0">
-                          <div className="flex min-w-0 flex-col gap-0.5">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-xs">#{m.id}</code>
-                              <span className="truncate text-sm">
-                                {m.name || m.vulnclass || ui("screen.54b89f90127458")}
-                              </span>
-                            </div>
-                            {m.summary && <span className="truncate text-xs text-muted-foreground">{m.summary}</span>}
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {m.task_id && (
-                              <Link
-                                href={withFrom(`/function/tasks/detail?id=${m.task_id}`, hereUrl)}
-                                className="text-xs text-primary hover:underline"
-                              >
-                                {ui("screen.f4fc8dc74e621b", { v0: m.task_id })}
-                              </Link>
-                            )}
-                            {m.severity && <StatusBadge domain="severity" value={m.severity} dot />}
-                            {m.ts && <span className="text-xs text-muted-foreground">{fmtTime(m.ts, ui)}</span>}
-                          </div>
-                        </div>
-                      ))}
-                    </CardContent>
-                  </Card>
-                )}
                 {structuredReproduction ? (
                   <FindingReproductionPanel finding={finding} contextTask={contextTaskId || undefined} />
                 ) : (
@@ -571,16 +491,6 @@ function FindingDetailInner() {
     </>
   );
 }
-
-// AUDIT_RESULT_LABEL 把审计结论翻译成徽标文案：merged=整合产物、distinct=已判重、
-// skipped=判重被跳过（未真正审）、error=判重失败。以前只看 merged，其它一律显示"已判重"，
-// 让人误以为跳过/失败的条目已经审过了。
-const AUDIT_RESULT_LABEL: Record<string, string> = {
-  merged: "整合产物",
-  distinct: "已判重",
-  skipped: "判重已跳过",
-  error: "判重失败",
-};
 
 // useSearchParams must sit under a Suspense boundary for static export.
 export default function FindingDetailPage() {

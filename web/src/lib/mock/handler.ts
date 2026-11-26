@@ -286,7 +286,7 @@ function publicMockTask(task: Task): Task {
   reconcileMockWorkers(task);
   const item = structuredClone(task);
   item.numeric_id = mockTaskAssetIDs.get(task.id);
-  item.share_global_assets = task.share_global_assets ?? false;
+  item.share_global_components = task.share_global_components ?? false;
   const blocker = mockTaskArchiveBlocker(task.id);
   if (blocker) item.archive_blocked_by_task_id = blocker;
   else delete item.archive_blocked_by_task_id;
@@ -947,12 +947,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // No intelligence is generated in the preview. Return the real list contract
   // for both entry points instead of falling through to the generic {} reply.
-  if ((seg[0] === "tasks" || seg[0] === "assets") && seg[2] === "intelligence") {
+  if ((seg[0] === "tasks" || seg[0] === "components") && seg[2] === "intelligence") {
     const exists =
       seg[0] === "tasks"
         ? mockTasks.some((item) => item.id === seg[1] || mockTaskAssetID(item.id) === Number(seg[1]))
         : mockComponents.some((item) => item.id === Number(seg[1]));
-    if (!exists) throw new Error("任务或资产不存在");
+    if (!exists) throw new Error("任务或组件不存在");
     if (m === "GET" && seg.length === 3) {
       return {
         items: [],
@@ -1188,7 +1188,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       llm_failover_state: profileIDs.length ? "ready" : "default",
       source_task_ids: sourceTaskIDs,
       company_ids: companyIDs,
-      share_global_assets: b.share_global_assets === true,
+      share_global_components: b.share_global_components === true,
     };
     reconcileMockWorkers(created);
     // Validate the attached preview schedule before mutating task state.
@@ -1380,16 +1380,20 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (has("name") && b.name !== null && typeof b.name !== "string") throw new Error("任务名称必须是字符串");
     if (has("remark") && b.remark !== null && typeof b.remark !== "string") throw new Error("备注必须是字符串");
     if (has("pinned") && b.pinned !== null && typeof b.pinned !== "boolean") throw new Error("pinned 必须是布尔值");
-    if (has("share_global_assets") && b.share_global_assets !== null && typeof b.share_global_assets !== "boolean")
-      throw new Error("share_global_assets 必须是布尔值");
-    const sharingPresent = has("share_global_assets") && b.share_global_assets !== null;
+    if (
+      has("share_global_components") &&
+      b.share_global_components !== null &&
+      typeof b.share_global_components !== "boolean"
+    )
+      throw new Error("share_global_components 必须是布尔值");
+    const sharingPresent = has("share_global_components") && b.share_global_components !== null;
     const namePresent = has("name") && b.name !== null;
     const remarkPresent = has("remark") && b.remark !== null;
     const pinnedPresent = has("pinned") && b.pinned !== null;
     const workerCountPresent = has("worker_count") && b.worker_count !== null;
     const nextWorkerCount = workerCountPresent ? mockWorkerCount(b.worker_count) : task.worker_count;
     if (!namePresent && !remarkPresent && !pinnedPresent && !sharingPresent && !workerCountPresent)
-      throw new Error("至少需要提供 name、pinned、remark、share_global_assets 或 worker_count");
+      throw new Error("至少需要提供 name、pinned、remark、share_global_components 或 worker_count");
     let nextName = task.name;
     let nextRemark = task.remark;
     let nextPinned = task.pinned;
@@ -1406,7 +1410,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       nextPinned = pinned;
       nextPinnedAt = pinned ? (task.pinned_at ?? new Date().toISOString()) : null;
     }
-    if (sharingPresent) task.share_global_assets = b.share_global_assets as boolean;
+    if (sharingPresent) task.share_global_components = b.share_global_components as boolean;
     task.name = nextName;
     task.remark = nextRemark;
     task.pinned = nextPinned;

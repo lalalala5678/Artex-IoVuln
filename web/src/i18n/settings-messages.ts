@@ -776,10 +776,6 @@ export const settingsMessages = {
     "会话输入框 发送键位 Enter Shift",
     "chat input send shortcut keyboard Enter Shift Ctrl",
   ],
-  "settings.keywords.findingAudit": [
-    "漏洞判重审计 判重 审计 Agent 重复漏洞 去重 Token",
-    "finding audit deduplication duplicate findings auditor agent tokens",
-  ],
   "settings.keywords.decompile": [
     "反编译 IDA idat 伪代码 伪C INP.py 二进制 组件",
     "decompile IDA idat pseudocode INP.py binary components",

@@ -11,14 +11,12 @@ import {
   FlaskConicalIcon,
   FolderIcon,
   FolderOpenIcon,
-  GitMergeIcon,
   RotateCcwIcon,
   ShieldAlertIcon,
   Trash2Icon,
   VideoIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
 import { FindingCaseMembers, FindingSeverityCounts } from "@/components/finding-case-list";
@@ -169,25 +167,8 @@ export function FindingsTable({
   selectAllLabel ??= ui("screen.bc039dd5faffdd");
 
   const { t } = useTranslation();
-  // 判重：把单条漏洞强制送进审计队列（重复的会被合并成一条新漏洞，旧编号消失）。
-  const [auditBusy, setAuditBusy] = React.useState<string>("");
   // 下载产物：一个 finding 一个包，弹框只针对当前这条。
   const [downloadTarget, setDownloadTarget] = React.useState<{ id: string; name: string } | null>(null);
-  const onAudit = React.useCallback(
-    async (finding: Finding) => {
-      if (!finding.finding_id || auditBusy) return;
-      setAuditBusy(finding.finding_id);
-      try {
-        await api.auditFinding(finding.finding_id);
-        toast.success(`#${finding.finding_id} 已加入判重队列，10 秒后开跑`);
-      } catch (e) {
-        toast.error("送审判重失败：" + (e as Error).message);
-      } finally {
-        setAuditBusy("");
-      }
-    },
-    [auditBusy],
-  );
 
   const selectableIds = items.map((finding) => finding.finding_id).filter((id): id is string => Boolean(id));
   const selectedCount = selectableIds.filter((id) => selectedIds.has(id)).length;
@@ -329,7 +310,7 @@ export function FindingsTable({
                     </div>
                   </TableCell>
                   <TableCell>
-                    <FindingComponentLabels components={f.components} />
+                    <FindingComponentLabels components={f.components} limit={2} />
                   </TableCell>
                   <TableCell onClick={(e) => e.stopPropagation()}>
                     {f.finding_id ? (
@@ -393,19 +374,6 @@ export function FindingsTable({
                           {ui("screen.d95315ddeb80c2")}
                         </Button>
                       ) : null}
-                      {f.finding_id && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 gap-1 px-1.5 text-xs"
-                          onClick={() => onAudit(f)}
-                          disabled={auditBusy === f.finding_id}
-                          title="重新判重：让审计 Agent 复查这条漏洞是否与其他条目重复"
-                        >
-                          <GitMergeIcon data-icon="inline-start" />
-                          判重
-                        </Button>
-                      )}
                       {f.finding_id && f.task_id && (
                         <Button
                           size="sm"
@@ -656,12 +624,15 @@ function FindingReproVideo({ findingId }: { findingId: string }) {
 function FindingComponentLabels({
   components = [],
   totalCount = components.length,
+  limit = 3,
 }: {
   components?: FindingComponent[];
   totalCount?: number;
+  // Chips shown before the “+N” overflow: ARTEX-IOT shows 2 on ordinary rows, RuoJi6 3 in merged folders.
+  limit?: number;
 }) {
   if (components.length === 0) return <span className="text-muted-foreground">—</span>;
-  const visibleComponents = components.slice(0, 2);
+  const visibleComponents = components.slice(0, limit);
   const remaining = Math.max(totalCount, components.length) - visibleComponents.length;
   return (
     <div className="flex min-w-0 flex-wrap gap-1">
@@ -695,8 +666,8 @@ function FindingFolderTableRows({
   if (!group) return null;
   // Match the current table's ordinary rows, which display the task description.
   const taskLabel = row.task_description;
-  const assets = row.assets ?? [];
-  const assetCount = row.asset_count ?? assets.length;
+  const components = row.components ?? [];
+  const componentCount = row.component_count ?? components.length;
   return (
     <>
       <TableRow className={cn(open && "bg-muted/60")}>
@@ -739,7 +710,7 @@ function FindingFolderTableRows({
           </div>
         </TableCell>
         <TableCell>
-          <FindingComponentLabels assets={assets} totalCount={assetCount} />
+          <FindingComponentLabels components={components} totalCount={componentCount} />
         </TableCell>
         <TableCell>
           <span className="text-muted-foreground" title={ui("screen.1ae6e90569357d")}>

@@ -128,7 +128,7 @@ function mount() {
         return {
           api: {
             taskCoverageGraph: async () => ({ nodes: [], edges: [] }),
-            topologyMappingStatus: async () => ({ running: false }),
+            componentMappingStatus: async () => ({ running: false }),
           },
         };
       if (id === "@/lib/utils") return { cn: () => "" };

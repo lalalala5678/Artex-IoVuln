@@ -591,7 +591,7 @@ export function FindingCaseFolder({
   onSelect?: (id: string, checked: boolean) => void;
   contextTask?: string;
   readOnly?: boolean;
-  presentation?: "compact" | "records" | "task" | "asset";
+  presentation?: "compact" | "records" | "task" | "component";
   className?: string;
   renderRecords?: (items: Finding[]) => React.ReactNode;
 }) {
@@ -647,10 +647,10 @@ export function FindingCaseFolder({
                     {taskLabel ? ` · ${taskLabel}` : ""}
                   </Link>
                 ) : null}
-                {(row.assets ?? []).length ? (
+                {(row.components ?? []).length ? (
                   <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
                     {ui("screen.abd5f70799f7f4")}
-                    {row.assets?.map((a) => (
+                    {row.components?.map((a) => (
                       <code
                         key={a.id}
                         className="max-w-48 truncate rounded bg-muted px-1"
@@ -659,7 +659,7 @@ export function FindingCaseFolder({
                         {a.label}
                       </code>
                     ))}
-                    {(row.asset_count ?? 0) > 4 ? <span>+{(row.asset_count ?? 0) - 4}</span> : null}
+                    {(row.component_count ?? 0) > 4 ? <span>+{(row.component_count ?? 0) - 4}</span> : null}
                   </span>
                 ) : (
                   <span>{ui("screen.1c0ecd9c779c59")}</span>

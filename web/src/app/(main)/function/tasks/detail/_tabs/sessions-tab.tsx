@@ -17,7 +17,6 @@ import {
   RadioIcon,
   RotateCwIcon,
   ShieldAlertIcon,
-  ShieldCheckIcon,
   SquareIcon,
   Trash2Icon,
   UserIcon,
@@ -148,7 +147,6 @@ function sessionKeyOf(a: Activity): string {
   if (a.worker === "system" || a.kind === "llm_switch" || a.kind === "llm_failover") return "system";
   if (a.worker === "mainagent") return `main:${a.main_seg ?? 0}`; // one key per conversation segment
   if (a.worker === "planner") return "plan";
-  if (a.worker === "auditor") return "audit"; // 判重 Agent：批次开跑、工具调用、合并/跳过都在这里
   if (a.intent_id) return `intent:${a.intent_id}`;
   return "unknown";
 }
@@ -243,7 +241,6 @@ const roleMeta = (ui: UITranslate) =>
   ({
     mainagent: { label: ui("screen.565311dc5e56ac"), icon: UserIcon },
     planner: { label: ui("screen.acd72a15e06e97"), icon: BrainIcon },
-    auditor: { label: ui("screen.cd108011b7bd7c"), icon: ShieldCheckIcon },
     worker: { label: "Workers", icon: RadioIcon },
     system: { label: ui("screen.dd0bee3359fe82"), icon: HistoryIcon },
   }) as const;
@@ -283,19 +280,6 @@ const PLANNER_SESSION = (ui: UITranslate): Session => ({
   last_activity: "",
 });
 
-// 判重 Agent 也是固定 UI 会话：它的活动是 worker="auditor" 的那批记录
-// （每批开跑留痕、4 个审计工具的调用与返回、合并/判不同结论、跳过与失败）。
-// 只读——批次由引擎调度，人工干预入口在发现页「整任务判重」与漏洞详情「重新判重」。
-const AUDITOR_ID = "s-auditor";
-const AUDITOR_SESSION = (ui: UITranslate): Session => ({
-  id: AUDITOR_ID,
-  role: "auditor",
-  title: ui("screen.3344faeec559c5"),
-  status: "done",
-  live: false,
-  last_activity: "",
-});
-
 // LLM provider switches are task-level audit events rather than agent output. The
 // history endpoint has no "system" filter, so this fixed session is populated by
 // scanning the generic incremental activity endpoint and then tailed by task SSE.
@@ -313,7 +297,6 @@ const SYSTEM_SESSION = (ui: UITranslate): Session => ({
 function keyForSession(s: Session): string {
   if (s.role === "mainagent") return `main:${s.seg ?? 0}`;
   if (s.role === "planner") return "plan";
-  if (s.role === "auditor") return "audit";
   if (s.role === "system") return "system";
   return `intent:${s.intent_id}`;
 }
@@ -517,7 +500,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
   const [selectedSessionId, setActiveId] = React.useState(MAIN_ID);
   const [linkedSession, setLinkedSession] = React.useState<Session>();
   const hasRequestedSession = React.useRef(false);
-  hasRequestedSession.current = /^(intent:[1-9]\d*|main:\d+|plan|audit)$/.test(requestedSession);
+  hasRequestedSession.current = /^(intent:[1-9]\d*|main:\d+|plan)$/.test(requestedSession);
   React.useEffect(() => {
     let session: Session | undefined;
     if (/^intent:[1-9]\d*$/.test(requestedSession)) {
@@ -535,7 +518,6 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
       const seg = Number(requestedSession.slice(5));
       session = { ...MAIN_SESSION(liveUI), id: mainSessionId(seg), seg, title: mainSessionTitle(seg, liveUI) };
     } else if (requestedSession === "plan") session = PLANNER_SESSION(liveUI);
-    else if (requestedSession === "audit") session = AUDITOR_SESSION(liveUI);
     setLinkedSession(session);
     if (session) setActiveId(session.id);
   }, [requestedSession, liveUI]);
@@ -1269,7 +1251,6 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
   );
   const currentMainKey = mainSessionKey(currentSeg);
   const plannerLive = recentLive("plan");
-  const auditLive = recentLive("audit");
 
   // Which main segment is streaming RIGHT NOW. A main turn is serialized per task, so at
   // most one segment is live. Gate on the real running flag (sending / mainChatRunning)
@@ -1311,29 +1292,21 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
     [mainSegs, liveMainSeg, ui],
   );
 
-  // 判重 Agent 的会话项：只有「最近 5 秒有活动」才显示转圈，其余按已完成展示。
-  const auditorSession = React.useMemo<Session>(
-    () => ({ ...AUDITOR_SESSION(ui), live: auditLive, status: auditLive ? "running" : "done" }),
-    [auditLive, ui],
-  );
-
   const sessions = React.useMemo(() => {
     const items = [
       ...mainSessions,
       { ...PLANNER_SESSION(ui), live: plannerLive },
-      auditorSession,
       ...workerSessions,
       SYSTEM_SESSION(ui),
     ];
     const located = focusSession ?? retainedSession ?? linkedSession;
     if (located && !items.some((s) => s.id === located.id)) items.push(located);
     return items;
-  }, [mainSessions, workerSessions, plannerLive, auditorSession, focusSession, retainedSession, linkedSession, ui]);
+  }, [mainSessions, workerSessions, plannerLive, focusSession, retainedSession, linkedSession, ui]);
 
   const grouped = {
     mainagent: sessions.filter((s) => s.role === "mainagent"),
     planner: sessions.filter((s) => s.role === "planner"),
-    auditor: sessions.filter((s) => s.role === "auditor"),
     worker: sessions.filter((s) => s.role === "worker"),
     system: sessions.filter((s) => s.role === "system"),
   };
@@ -1735,7 +1708,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
             )}
           >
             <div className="flex w-full flex-col gap-3 p-2">
-              {(["mainagent", "planner", "auditor", "system", "worker"] as const).map((role) => {
+              {(["mainagent", "planner", "system", "worker"] as const).map((role) => {
                 const items = grouped[role];
                 if (!items.length) return null;
                 const Meta = roleMeta(ui)[role];

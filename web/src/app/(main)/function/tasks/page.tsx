@@ -723,16 +723,16 @@ export default function TasksPage() {
     [load, liveT],
   );
 
-  const toggleTaskGlobalAssets = React.useCallback(
+  const toggleTaskGlobalComponents = React.useCallback(
     async (task: Task) => {
-      const enabled = task.share_global_assets === true;
+      const enabled = task.share_global_components === true;
       try {
         const updated = await api.updateTask(task.id, {
-          share_global_assets: !enabled,
+          share_global_components: !enabled,
         });
         setTasks((current) =>
           current.map((entry) =>
-            entry.id === task.id ? { ...entry, share_global_assets: updated.share_global_assets } : entry,
+            entry.id === task.id ? { ...entry, share_global_components: updated.share_global_components } : entry,
           ),
         );
         toast.success(liveT(enabled ? "taskUI.globalAssetsDisabled" : "taskUI.globalAssetsEnabled", { id: task.id }));
@@ -1202,7 +1202,7 @@ export default function TasksPage() {
                       onRename={renameTask}
                       onRemark={updateTaskRemark}
                       onTogglePinned={toggleTaskPinned}
-                      onToggleGlobalAssets={toggleTaskGlobalAssets}
+                      onToggleGlobalComponents={toggleTaskGlobalComponents}
                       onArchive={queueTaskArchive}
                       selected={selectedIds.has(task.id)}
                       onSelectedChange={toggleSelected}
@@ -1446,7 +1446,7 @@ const TaskRow = React.memo(function TaskRow({
   onRename,
   onRemark,
   onTogglePinned,
-  onToggleGlobalAssets,
+  onToggleGlobalComponents,
   onArchive,
   selected,
   onSelectedChange,
@@ -1459,7 +1459,7 @@ const TaskRow = React.memo(function TaskRow({
   onRename: (task: Task, name: string) => Promise<void>;
   onRemark: (task: Task, remark: string) => Promise<void>;
   onTogglePinned: (task: Task) => Promise<void>;
-  onToggleGlobalAssets: (task: Task) => Promise<void>;
+  onToggleGlobalComponents: (task: Task) => Promise<void>;
   onArchive: (task: Task) => Promise<void>;
   selected: boolean;
   onSelectedChange: (id: string, checked: boolean) => void;
@@ -1616,7 +1616,7 @@ const TaskRow = React.memo(function TaskRow({
       </TableCell>
       <TableCell className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
         <div className="flex items-center justify-end gap-0.5">
-          <TaskGlobalAssetsAction task={task} onToggle={onToggleGlobalAssets} />
+          <TaskGlobalComponentsAction task={task} onToggle={onToggleGlobalComponents} />
           <TaskActionTooltip label={translate("taskUI.viewTask")} description={translate("taskUI.viewTaskHelp")}>
             <Button size="icon" variant="ghost" asChild aria-label={translate("taskUI.viewTask")}>
               <Link href={withFrom(`/function/tasks/detail?id=${encodeURIComponent(task.id)}`, "/function/tasks")}>
@@ -1792,16 +1792,16 @@ function TaskPinAction({ task, onTogglePinned }: { task: Task; onTogglePinned: (
   );
 }
 
-function taskGlobalAssetsIcon(saving: boolean, enabled: boolean) {
+function taskGlobalComponentsIcon(saving: boolean, enabled: boolean) {
   if (saving) return <Loader2Icon className="animate-spin" />;
   if (enabled) return <GlobeIcon />;
   return <GlobeOffIcon />;
 }
 
-function TaskGlobalAssetsAction({ task, onToggle }: { task: Task; onToggle: (task: Task) => Promise<void> }) {
+function TaskGlobalComponentsAction({ task, onToggle }: { task: Task; onToggle: (task: Task) => Promise<void> }) {
   const { t: translate } = useLiveTranslation();
   const [saving, setSaving] = React.useState(false);
-  const enabled = task.share_global_assets === true;
+  const enabled = task.share_global_components === true;
   const label = translate("taskUI.shareStateLabel", {
     state: enabled ? translate("taskUI.shareOnLabel") : translate("taskUI.shareOffLabel"),
   });
@@ -1825,7 +1825,7 @@ function TaskGlobalAssetsAction({ task, onToggle }: { task: Task; onToggle: (tas
             }
           }}
         >
-          {taskGlobalAssetsIcon(saving, enabled)}
+          {taskGlobalComponentsIcon(saving, enabled)}
         </Button>
       </TooltipTrigger>
       <TooltipContent side="top" sideOffset={6} className="block max-w-64 space-y-1 text-left leading-relaxed">
@@ -3628,7 +3628,7 @@ function CreateTaskSheet({
   const [noResultSeverity, setNoResultSeverity] = React.useState<NonNullable<Task["no_result_min_severity"]>>("");
   const [heartbeatMin, setHeartbeatMin] = React.useState("10"); // planner 心跳(分钟);默认10,下限10(与后端一致)
   const [seedFirstIntent, setSeedFirstIntent] = React.useState(false); // 创建时下发种子意图,worker 免等首轮 planner 直接开跑;默认关闭,走标准先规划再执行
-  const [shareGlobalAssets, setShareGlobalAssets] = React.useState(false);
+  const [shareGlobalComponents, setShareGlobalComponents] = React.useState(false);
   const [coverageEnabled, setCoverageEnabled] = React.useState(true); // 组件覆盖度功能;默认开。关闭=不计算/展示覆盖度、不累积范围、隐藏范围类工具(company 关联不受影响)
   // 固件厂商/版本（都可空）：填了就以此为准（人可覆盖）；留空则等 agent 从固件里识别。
   // 与「组件自己的版本/厂商」是两回事，只作用于固件本身。
@@ -3735,7 +3735,7 @@ function CreateTaskSheet({
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
-        shareGlobalAssets,
+        shareGlobalComponents,
         workerCount: workerCountNum,
         schedule: scheduleEnabled
           ? { ...schedule, name: schedule.name.trim() || translate("taskUI.defaultSchedule"), task_ids: [] }
@@ -3786,7 +3786,7 @@ function CreateTaskSheet({
     setHeartbeatMin("10");
     setSeedFirstIntent(false);
     setCoverageEnabled(true);
-    setShareGlobalAssets(false);
+    setShareGlobalComponents(false);
     setWorkerCount("");
     setScheduleEnabled(false);
     setSchedule({
@@ -4174,11 +4174,11 @@ function CreateTaskSheet({
             <Field>
               <div className="flex items-center gap-2">
                 <Checkbox
-                  id="share-global-assets"
-                  checked={shareGlobalAssets}
-                  onCheckedChange={(checked) => setShareGlobalAssets(checked === true)}
+                  id="share-global-components"
+                  checked={shareGlobalComponents}
+                  onCheckedChange={(checked) => setShareGlobalComponents(checked === true)}
                 />
-                <Label htmlFor="share-global-assets">{translate("taskUI.shareGlobal")}</Label>
+                <Label htmlFor="share-global-components">{translate("taskUI.shareGlobal")}</Label>
               </div>
               <FieldDescription>{translate("taskUI.shareGlobalHelp")}</FieldDescription>
             </Field>

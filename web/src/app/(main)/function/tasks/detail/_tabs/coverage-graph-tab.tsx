@@ -1,6 +1,8 @@
 "use client";
 import * as React from "react";
 
+import Link from "next/link";
+
 import type { Graph as G6Graph } from "@antv/g6";
 import {
   AppWindow,
@@ -10,6 +12,8 @@ import {
   ChevronUp,
   Globe,
   Link2,
+  ListTree,
+  Loader2,
   type LucideIcon,
   Package,
   Radio,
@@ -19,6 +23,7 @@ import {
   Terminal,
   Waypoints,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,7 +34,7 @@ import { translateFixedUIText } from "@/i18n/fixed-ui-text";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { CoverageComponentRef, CoverageComponentRefs, CoverageGraphEdge, CoverageGraphNode } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, withFrom } from "@/lib/utils";
 
 // 每个父节点下、同一类型的子节点默认展示的数量；超出折叠，"展示更多"每次再拉这么多。
 const FOLD_LIMIT = 12;
@@ -525,7 +530,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
   const [loading, setLoading] = React.useState(true);
   const [mapping, setMapping] = React.useState(false);
   const [mappingConversationId, setMappingConversationId] = React.useState<number | null>(null);
-  const [networkReportAt, setNetworkReportAt] = React.useState<Date | null>(null);
+  const [componentReportAt, setComponentReportAt] = React.useState<Date | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = React.useState<Date | null>(null);
   const [panelCollapsed, setPanelCollapsed] = React.useState(false);
   const [viewport, setViewport] = React.useState<{ zoom: number; position: [number, number] }>({
@@ -542,6 +547,8 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
     edges: [],
   });
   const graphDataRef = React.useRef<typeof data>(null);
+  // 梳理请求序号：切换任务后，上一个任务在途的受理结果作废。
+  const mappingRequest = React.useRef(0);
 
   const isCurrentGraph = React.useCallback((graph: G6Graph | null): graph is G6Graph => {
     return !!graph && graphRef.current === graph && graph.rendered && !graph.destroyed;
@@ -592,52 +599,64 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
       .finally(() => setLoading(false));
   }, [taskId, coverageEnabled]);
 
-  // 拓扑梳理（RuoJi6）：功能去留待定，代码原样保留；网络视图入口已随网络资产模块移除。
-  const remapNetwork = React.useCallback(async () => {
+  // 组件梳理（RuoJi6 梳理流程的组件版）：component_mapper 基于本任务的真实组件数据出一份报告，
+  // 结果是对话回复、在聊天页阅读，不回写覆盖图。
+  const mapComponents = React.useCallback(async () => {
+    const request = ++mappingRequest.current;
     setMapping(true);
-    setNetworkReportAt(null);
+    setComponentReportAt(null);
     try {
-      const run = await api.startTopologyMapping(taskId);
-      setMappingConversationId(run.conversation_id);
-    } catch {
+      const run = await api.componentMapping(taskId);
+      if (request !== mappingRequest.current) return;
+      if (run.conversation_id) setMappingConversationId(run.conversation_id);
+      else setMapping(false);
+    } catch (e) {
+      if (request !== mappingRequest.current) return;
       setMapping(false);
+      toast.error((e as Error).message);
     }
   }, [taskId]);
 
+  // 梳理进行中才每 3 秒轮询一次状态（受理成功、拿到会话 id 之后才开始）；结束、卸载或切换任务即停，
+  // 迟到的响应按 cancelled 丢弃。
   React.useEffect(() => {
     if (!mappingConversationId) return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const poll = async () => {
       try {
-        const state = await api.conversationMessages(mappingConversationId, 0);
+        const status = await api.componentMappingStatus(taskId);
         if (cancelled) return;
-        if (!state.running) {
+        if (!status.running) {
           setMapping(false);
-          setMappingConversationId(null);
-          // The asset relationship graph is read directly from the asset store;
-          // completing the network report must not rebuild or replace it.
-          setNetworkReportAt(new Date());
+          setComponentReportAt(new Date());
+          return;
         }
       } catch {
-        // Keep the spinner while the conversation endpoint is temporarily unavailable.
+        // 状态接口暂时不可用：保持转圈，下一轮再校准。
       }
+      if (!cancelled) timer = setTimeout(() => void poll(), 3000);
     };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 2000);
+    timer = setTimeout(() => void poll(), 3000);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timer) clearTimeout(timer);
     };
-  }, [mappingConversationId]);
+  }, [mappingConversationId, taskId]);
 
   React.useEffect(() => {
     fetchGraph();
   }, [fetchGraph]);
 
+  // 进入页面 / 切换任务：查一次梳理状态，后台正在梳理就接上进度。
   React.useEffect(() => {
     let cancelled = false;
+    mappingRequest.current += 1;
+    setMapping(false);
+    setMappingConversationId(null);
+    setComponentReportAt(null);
     api
-      .topologyMappingStatus(taskId)
+      .componentMappingStatus(taskId)
       .then((status) => {
         if (cancelled) return;
         setMapping(status.running);
@@ -958,6 +977,42 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
         </div>
         {!panelCollapsed && (
           <>
+            {/* 组件梳理：按钮 + 状态 + 报告入口（报告是梳理 Agent 的会话，去聊天页阅读） */}
+            <div className="flex flex-wrap items-center gap-2 border-border/60 border-t pt-2">
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1.5 px-2"
+                onClick={() => void mapComponents()}
+                disabled={mapping}
+              >
+                {mapping ? <Loader2 className="size-3.5 animate-spin" /> : <ListTree className="size-3.5" />}
+                {mapping ? ui("screen.cf9079024e9792") : ui("screen.37dd04fdcec205")}
+              </Button>
+              <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                {mapping && ui("screen.cf9079024e9792")}
+                {!mapping &&
+                  componentReportAt &&
+                  ui("screen.547357026293fb", {
+                    v0: componentReportAt.toLocaleTimeString(ui("screen.91610255157661"), {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    }),
+                  })}
+              </span>
+              {mappingConversationId !== null && (
+                <Button asChild variant="link" size="sm" className="h-7 px-2 text-xs">
+                  <Link
+                    href={withFrom(
+                      `/chat?c=${mappingConversationId}`,
+                      `/function/tasks/detail?id=${encodeURIComponent(taskId)}&tab=coverage-graph`,
+                    )}
+                  >
+                    {ui("screen.0b09358ae55a28")}
+                  </Link>
+                </Button>
+              )}
+            </div>
             <div className="flex flex-wrap gap-x-3 gap-y-1.5">
               {presentKinds.map((k) => {
                 const m = metaOf(k, ui);

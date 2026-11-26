@@ -11,7 +11,7 @@ require("ts-node").register({
   compilerOptions: { target: "ES2022", module: "CommonJS", moduleResolution: "Node" },
 });
 const { mockHandle } = require("./mock/handler.ts");
-const { assets } = require("./mock/data.ts");
+const { components } = require("./mock/data.ts");
 const compiled = ts.transpileModule(fs.readFileSync(path.join(__dirname, "api.ts"), "utf8"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
@@ -74,12 +74,12 @@ test("valid intelligence pages retain original content", async () => {
   assert.equal(page, payload);
 });
 
-test("real preview transport returns the complete empty task and asset intelligence contract", async () => {
+test("real preview transport returns the complete empty task and component intelligence contract", async () => {
   const api = client(true);
   const settings = await api.settings();
   for (const [scope, id] of [
     ["tasks", "t-vpn-edge"],
-    ["assets", String(assets[0].id)],
+    ["components", String(components[0].id)],
   ]) {
     for (const query of [
       new URLSearchParams(),
@@ -102,5 +102,5 @@ test("real preview transport returns the complete empty task and asset intellige
     }
     await assert.rejects(api.intelligenceDetail(scope, id, 999), /情报不存在/);
   }
-  await assert.rejects(api.intelligence("tasks", "missing-task", new URLSearchParams()), /任务或资产不存在/);
+  await assert.rejects(api.intelligence("tasks", "missing-task", new URLSearchParams()), /任务或组件不存在/);
 });
