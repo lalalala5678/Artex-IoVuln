@@ -1,9 +1,11 @@
 package db
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -134,9 +136,180 @@ func (d *DB) DumpTables(ctx context.Context, emit func(BackupTable, func(io.Writ
 	})
 }
 
-// CheckRestoreTables reports whether every table and column of a backup exists
-// in the current schema. A backup taken by a newer ARTEX may carry columns this
-// build does not know; loading it would fail halfway, so it is refused upfront.
+// legacyBackupTables are tables of earlier releases that this schema no longer has: the
+// network-asset module of RuoJi6/ARTEX. A backup of that release carries them; they are skipped
+// instead of refusing the whole backup.
+var legacyBackupTables = map[string]bool{
+	"assets": true, "task_asset_links": true, "task_intercept_rules": true, "asset_intercept_rules": true,
+}
+
+// legacyBackupColumns maps a column of an earlier release's backup to the column it became, or to
+// "" when the feature was removed and the column is dropped from every row:
+//   - RuoJi6/ARTEX: tasks.share_global_assets, findings.asset_ids, task_intelligence.asset_ids
+//     and exploration_anchors.asset_id (those anchors only point at assets, so the table is skipped);
+//   - ARTEX-IOT: the finding-audit columns;
+//   - a database of either parent that was upgraded in place keeps a few leftover columns
+//     (components.extra / open_ports / service_name), which a backup of it carries again.
+//
+// Anything else the current schema does not know is still refused: it comes from a newer release.
+var legacyBackupColumns = map[string]map[string]string{
+	"tasks":               {"share_global_assets": "share_global_components"},
+	"findings":            {"asset_ids": "", "merged_from": "", "audited_at": "", "audit_result": ""},
+	"task_intelligence":   {"asset_ids": ""},
+	"exploration_anchors": {"asset_id": ""},
+	"components":          {"extra": "", "open_ports": "", "service_name": ""},
+}
+
+// legacyBackupPlan says how one backed-up table reaches the current schema.
+type legacyBackupPlan struct {
+	skip    bool     // the table no longer exists, or holds only references to removed assets
+	columns []string // columns to COPY into the current table
+	keep    []int    // for each of them, the index of the field in the backup row
+	dropped bool     // fields are removed from every row
+	notes   []string
+}
+
+// planLegacyBackup returns how a backed-up table is loaded, or nil when it needs no adaptation.
+// current is the schema of the target database (see currentSchema).
+func planLegacyBackup(table BackupTable, current map[string]map[string]bool) *legacyBackupPlan {
+	if legacyBackupTables[table.Name] {
+		return &legacyBackupPlan{skip: true, notes: []string{fmt.Sprintf("表 %s（%d 行）未恢复：对应功能在本版本已不存在", table.Name, table.Rows)}}
+	}
+	columns, exists := current[table.Name]
+	if !exists {
+		return nil // checkRestoreTables reports it
+	}
+	plan := &legacyBackupPlan{}
+	changed := false
+	for i, column := range table.Columns {
+		if columns[column] {
+			plan.columns = append(plan.columns, column)
+			plan.keep = append(plan.keep, i)
+			continue
+		}
+		replacement, known := legacyBackupColumns[table.Name][column]
+		if !known {
+			// unknown to this build: keep it so checkRestoreTables refuses the backup
+			plan.columns = append(plan.columns, column)
+			plan.keep = append(plan.keep, i)
+			continue
+		}
+		changed = true
+		if replacement != "" && columns[replacement] {
+			plan.columns = append(plan.columns, replacement)
+			plan.keep = append(plan.keep, i)
+			plan.notes = append(plan.notes, fmt.Sprintf("表 %s 的列 %s 恢复为 %s", table.Name, column, replacement))
+			continue
+		}
+		if table.Name == "exploration_anchors" {
+			plan.skip = true
+			plan.notes = append(plan.notes, fmt.Sprintf("表 exploration_anchors（%d 行）未恢复：锚点指向的资产在本版本已不存在", table.Rows))
+			return plan
+		}
+		plan.dropped = true
+		plan.notes = append(plan.notes, fmt.Sprintf("表 %s 的列 %s 已丢弃：对应功能在本版本已不存在", table.Name, column))
+	}
+	if !changed {
+		return nil
+	}
+	return plan
+}
+
+// currentSchema indexes the tables of queryTables by name and column.
+func currentSchema(tables []BackupTable) map[string]map[string]bool {
+	current := make(map[string]map[string]bool, len(tables))
+	for _, table := range tables {
+		columns := make(map[string]bool, len(table.Columns))
+		for _, column := range table.Columns {
+			columns[column] = true
+		}
+		current[table.Name] = columns
+	}
+	return current
+}
+
+// applyLegacyBackupPlan returns the table as it is loaded: adapted column list and, when fields
+// are dropped, a COPY stream with those fields removed from every row.
+func applyLegacyBackupPlan(table RestoreTable, plan *legacyBackupPlan) RestoreTable {
+	if plan == nil || plan.skip {
+		return table
+	}
+	open := table.Open
+	if plan.dropped {
+		width := len(table.Columns)
+		table.Open = func() (io.ReadCloser, error) {
+			data, err := open()
+			if err != nil {
+				return nil, err
+			}
+			return &copyFieldFilter{src: bufio.NewReaderSize(data, 64<<10), keep: plan.keep, width: width, closer: data}, nil
+		}
+	}
+	table.Columns = plan.columns
+	return table
+}
+
+// copyFieldFilter is a COPY text-format stream with some fields removed from every row. Text
+// format writes one row per line and escapes tabs and newlines inside values, so a raw tab only
+// separates fields and a raw newline only ends a row.
+type copyFieldFilter struct {
+	src     *bufio.Reader
+	keep    []int // index of the copied fields in the backup row
+	width   int   // number of fields in a backup row
+	closer  io.Closer
+	pending []byte
+	eof     bool
+}
+
+func (f *copyFieldFilter) Read(p []byte) (int, error) {
+	for len(f.pending) == 0 {
+		if f.eof {
+			return 0, io.EOF
+		}
+		line, err := f.src.ReadString('\n')
+		if len(line) > 0 {
+			terminator := ""
+			if strings.HasSuffix(line, "\n") {
+				line, terminator = strings.TrimSuffix(line, "\n"), "\n"
+			}
+			if line != "" {
+				fields := strings.Split(line, "\t")
+				if len(fields) != f.width {
+					return 0, fmt.Errorf("备份行的字段数为 %d，清单记录 %d", len(fields), f.width)
+				}
+				var out strings.Builder
+				for n, index := range f.keep {
+					if n > 0 {
+						out.WriteByte('\t')
+					}
+					out.WriteString(fields[index])
+				}
+				line = out.String()
+			}
+			f.pending = append(f.pending[:0], line...)
+			f.pending = append(f.pending, terminator...)
+		}
+		if err != nil {
+			if err == io.EOF {
+				f.eof = true
+			} else {
+				return 0, err
+			}
+		}
+	}
+	n := copy(p, f.pending)
+	f.pending = f.pending[n:]
+	return n, nil
+}
+
+func (f *copyFieldFilter) Close() error { return f.closer.Close() }
+
+// CheckRestoreTables reports whether every table and column of a backup can be
+// loaded into the current schema. A backup of an earlier release (RuoJi6/ARTEX,
+// ARTEX-IOT, or their databases upgraded in place) is adapted the way such a
+// database is migrated; a backup taken by a newer release may carry tables or
+// columns this build does not know, and loading it would fail halfway, so it is
+// refused upfront.
 func (d *DB) CheckRestoreTables(ctx context.Context, tables []BackupTable) error {
 	return d.withPgx(ctx, func(conn *pgx.Conn) error {
 		tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
@@ -148,8 +321,24 @@ func (d *DB) CheckRestoreTables(ctx context.Context, tables []BackupTable) error
 		if err != nil {
 			return err
 		}
-		return checkRestoreTables(current, tables)
+		return checkRestoreTables(current, adaptLegacyBackupTables(tables, currentSchema(current)))
 	})
+}
+
+// adaptLegacyBackupTables returns the backup's tables as they are loaded into the current schema.
+func adaptLegacyBackupTables(tables []BackupTable, current map[string]map[string]bool) []BackupTable {
+	adapted := make([]BackupTable, 0, len(tables))
+	for _, table := range tables {
+		plan := planLegacyBackup(table, current)
+		if plan != nil && plan.skip {
+			continue
+		}
+		if plan != nil {
+			table.Columns = plan.columns
+		}
+		adapted = append(adapted, table)
+	}
+	return adapted
 }
 
 func checkRestoreTables(current, tables []BackupTable) error {
@@ -189,7 +378,7 @@ type foreignKey struct{ table, name, definition string }
 //
 // Foreign keys are dropped for the load and re-added afterwards (which
 // re-validates them), and user triggers are disabled so derived rows such as
-// task_asset_links come from the backup instead of being regenerated on insert.
+// task_component_links come from the backup instead of being regenerated on insert.
 // Both only need table ownership, unlike session_replication_role, which needs
 // superuser. Serial sequences are moved past the restored ids.
 func (d *DB) RestoreTables(ctx context.Context, tables []RestoreTable, move PathPrefixMove) error {
@@ -206,11 +395,21 @@ func (d *DB) RestoreTables(ctx context.Context, tables []RestoreTable, move Path
 		if err != nil {
 			return err
 		}
-		backup := make([]BackupTable, len(tables))
+		schema := currentSchema(current)
+		plans := make([]*legacyBackupPlan, len(tables))
+		manifest := make([]BackupTable, 0, len(tables))
 		for i, table := range tables {
-			backup[i] = table.BackupTable
+			plans[i] = planLegacyBackup(table.BackupTable, schema)
+			if plans[i] != nil {
+				for _, note := range plans[i].notes {
+					log.Printf("[backup] 备份来自旧版本布局：%s", note)
+				}
+			}
+			if plans[i] == nil || !plans[i].skip {
+				manifest = append(manifest, table.BackupTable)
+			}
 		}
-		if err := checkRestoreTables(current, backup); err != nil {
+		if err := checkRestoreTables(current, adaptLegacyBackupTables(manifest, schema)); err != nil {
 			return err
 		}
 		names := make([]string, len(current))
@@ -237,8 +436,11 @@ func (d *DB) RestoreTables(ctx context.Context, tables []RestoreTable, move Path
 				return fmt.Errorf("清空当前数据: %w", err)
 			}
 		}
-		for _, table := range tables {
-			if err := copyIn(ctx, tx, table); err != nil {
+		for i, table := range tables {
+			if plans[i] != nil && plans[i].skip {
+				continue
+			}
+			if err := copyIn(ctx, tx, applyLegacyBackupPlan(table, plans[i])); err != nil {
 				return fmt.Errorf("恢复表 %s: %w", table.Name, err)
 			}
 		}
