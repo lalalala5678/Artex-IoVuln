@@ -3,9 +3,11 @@
 import * as React from "react";
 
 import {
+  BinaryIcon,
   CameraIcon,
   CpuIcon,
   FlaskConicalIcon,
+  GitMergeIcon,
   KeyboardIcon,
   RadioTowerIcon,
   SearchIcon,
@@ -51,6 +53,7 @@ export default function SystemSettingsPage() {
   const [settingQuery, setSettingQuery] = React.useState("");
   const [activeCategory, setActiveCategory] = React.useState("system");
   const [agentTrafficBinding, setAgentTrafficBinding] = React.useState(false);
+  const [findingAudit, setFindingAudit] = React.useState(true);
   const [webSearch, setWebSearch] = React.useState(false);
   const [backend, setBackend] = React.useState("ddgs");
   const [braveKeySet, setBraveKeySet] = React.useState(false);
@@ -111,6 +114,14 @@ export default function SystemSettingsPage() {
   const [injectWorker, setInjectWorker] = React.useState(true);
   // 实验功能:noa 上下文压缩(默认关)。
   const [noaCompaction, setNoaCompaction] = React.useState(false);
+  // 反编译（IDA 无头导出）配置
+  const [decompIdaDir, setDecompIdaDir] = React.useState("");
+  const [decompPlugin, setDecompPlugin] = React.useState("");
+  const [decompTimeout, setDecompTimeout] = React.useState("1800");
+  const [decompMaxComps, setDecompMaxComps] = React.useState("8");
+  const [decompQuota, setDecompQuota] = React.useState("2048");
+  const [decompStatus, setDecompStatus] = React.useState<Settings["decompile_status"]>(undefined);
+  const [savingDecompile, setSavingDecompile] = React.useState(false);
   // 纯前端偏好：不走 /api/settings，直接读写 localStorage。
   const sendMode = useChatSendMode();
   const {
@@ -131,6 +142,7 @@ export default function SystemSettingsPage() {
     setBrowserScreenshotTimestamp(!!s.browser_screenshot_timestamp_enabled);
     setOpsecEnabled(!!s.opsec_enabled);
     setAgentTrafficBinding(!!s.agent_traffic_binding);
+    setFindingAudit(s.finding_audit_enabled !== false);
     setWebSearch(!!s.web_search_enabled);
     setBackend(s.web_search_backend || "ddgs");
     setBraveKeySet(!!s.brave_key_set);
@@ -158,6 +170,12 @@ export default function SystemSettingsPage() {
     setInjectPlanner(s.constraints_inject_planner !== false);
     setInjectWorker(s.constraints_inject_worker !== false);
     setNoaCompaction(!!s.noa_compaction);
+    setDecompIdaDir(s.decompile_ida_install_dir ?? "");
+    setDecompPlugin(s.decompile_idat_plugin_path ?? "");
+    setDecompTimeout(String(s.decompile_timeout_seconds ?? 1800));
+    setDecompMaxComps(String(s.decompile_max_components ?? 8));
+    setDecompQuota(String(s.decompile_task_quota_mb ?? 2048));
+    setDecompStatus(s.decompile_status);
   }, []);
 
   const saveWorkers = () => {
@@ -227,6 +245,39 @@ export default function SystemSettingsPage() {
       .catch((e) => toast.error(t("settings.saveFailedPrefix") + localizedError(e, t)))
       .finally(() => setSaving(false));
   };
+  const saveDecompile = () => {
+    const timeout = Number(decompTimeout);
+    const maxComps = Number(decompMaxComps);
+    const quota = Number(decompQuota);
+    if (!Number.isInteger(timeout) || timeout < 60 || timeout > 86400) {
+      toast.error("超时必须是 60–86400 之间的整数（秒）");
+      return;
+    }
+    if (!Number.isInteger(maxComps) || maxComps < 1 || maxComps > 32) {
+      toast.error("单次勾选上限必须是 1–32 之间的整数");
+      return;
+    }
+    if (!Number.isInteger(quota) || quota < 1 || quota > 102400) {
+      toast.error("产物配额必须是 1–102400 之间的整数（MB）");
+      return;
+    }
+    setSavingDecompile(true);
+    api
+      .setSettings({
+        decompile_ida_install_dir: decompIdaDir.trim(),
+        decompile_idat_plugin_path: decompPlugin.trim(),
+        decompile_timeout_seconds: timeout,
+        decompile_max_components: maxComps,
+        decompile_task_quota_mb: quota,
+      })
+      .then((s2) => {
+        apply(s2);
+        toast.success("已保存反编译配置");
+      })
+      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .finally(() => setSavingDecompile(false));
+  };
+
   const detectPython = () => {
     setSaving(true);
     api
@@ -374,6 +425,22 @@ export default function SystemSettingsPage() {
       .catch((e) => {
         setAgentTrafficBinding(!v);
         toast.error(t("settings.saveFailed", { message: localizedError(e, t) }));
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const toggleFindingAudit = (v: boolean) => {
+    setFindingAudit(v); // optimistic
+    setSaving(true);
+    api
+      .setSettings({ finding_audit_enabled: v })
+      .then((s) => {
+        apply(s);
+        toast.success(v ? "已开启漏洞判重审计" : "已关闭漏洞判重审计");
+      })
+      .catch((e) => {
+        setFindingAudit(!v);
+        toast.error(`保存失败：${(e as Error).message}`);
       })
       .finally(() => setSaving(false));
   };
@@ -827,6 +894,37 @@ export default function SystemSettingsPage() {
                   checked={agentTrafficBinding}
                   disabled={!loaded || saving}
                   onCheckedChange={toggleAgentTrafficBinding}
+                />
+              </CardContent>
+            </Card>
+
+            <Card
+              className={`${isSettingVisible("traffic", "settings.keywords.findingAudit") ? "" : "hidden"} mb-4 break-inside-avoid md:mb-6`}
+            >
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <GitMergeIcon className="size-4" />
+                  漏洞判重审计
+                </CardTitle>
+                <CardDescription id="finding-audit-description">
+                  默认开启。新漏洞上报后，审计 Agent
+                  会按批读原文、判断哪些是同一个漏洞，并把重复的整合成一条（旧记录归档进快照后删除）。
+                  人工可在漏洞详情页「重新判重」或任务「发现」页「整任务判重」强制重审。
+                  <br />
+                  <b>会消耗 Token</b>：每批一次会话（12 轮 / 300
+                  秒上限）。关闭后不再起新批次、手动触发会被拒绝，已排队的漏洞保留到重新开启。
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex items-center justify-between gap-4">
+                <Label htmlFor="finding-audit" className="text-sm font-normal text-muted-foreground">
+                  {findingAudit ? "已开启 · 自动合并重复漏洞" : "已关闭 · 不再触发判重"}
+                </Label>
+                <Switch
+                  id="finding-audit"
+                  aria-describedby="finding-audit-description"
+                  checked={findingAudit}
+                  disabled={!loaded || saving}
+                  onCheckedChange={toggleFindingAudit}
                 />
               </CardContent>
             </Card>
@@ -1718,6 +1816,106 @@ export default function SystemSettingsPage() {
                   </Button>
                   <Button onClick={savePython} disabled={!loaded || saving}>
                     {t("settings.save")}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card
+              className={`${isSettingVisible("network", "settings.keywords.decompile") ? "" : "hidden"} mb-4 break-inside-avoid md:mb-6`}
+            >
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <BinaryIcon className="size-4" />
+                  反编译（IDA 无头导出）
+                </CardTitle>
+                <CardDescription>
+                  在任务详情的<b>组件</b>页勾选组件即可导出每个函数的伪 C 代码，产物落在
+                  <code className="mx-1">data/tasks/&lt;id&gt;/decompile/&lt;sha8&gt;/</code>
+                  下，只供人工查阅（不进 Agent 工具集）。这里配置 idat 的位置与限额： 安装目录留空时依次回退到环境变量{" "}
+                  <code>ARTEX_IDA_DIR</code> 和 <code>PATH</code> 里的
+                  <code className="mx-1">idat</code>。
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-3">
+                <div className="text-xs">
+                  {decompStatus?.ok ? (
+                    <span className="text-emerald-400">
+                      已检测到：<code>{decompStatus.idat}</code> · 插件 <code>{decompStatus.plugin}</code>
+                    </span>
+                  ) : (
+                    <span className="text-red-400">
+                      不可用：{decompStatus?.error || "尚未检测"}（建导出任务会直接报错）
+                    </span>
+                  )}
+                </div>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="decomp-ida-dir" className="text-muted-foreground text-sm font-normal">
+                      IDA 安装目录
+                    </Label>
+                    <Input
+                      id="decomp-ida-dir"
+                      value={decompIdaDir}
+                      onChange={(e) => setDecompIdaDir(e.target.value)}
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="decomp-plugin" className="text-muted-foreground text-sm font-normal">
+                      INP.py 路径
+                    </Label>
+                    <Input
+                      id="decomp-plugin"
+                      value={decompPlugin}
+                      onChange={(e) => setDecompPlugin(e.target.value)}
+                      placeholder="留空 = <IDA>/plugins/INP.py"
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="decomp-timeout" className="text-muted-foreground text-sm font-normal">
+                      单 job 超时（秒）
+                    </Label>
+                    <Input
+                      id="decomp-timeout"
+                      value={decompTimeout}
+                      onChange={(e) => setDecompTimeout(e.target.value)}
+                      inputMode="numeric"
+                      placeholder="1800"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="decomp-max" className="text-muted-foreground text-sm font-normal">
+                      单次最多勾选组件
+                    </Label>
+                    <Input
+                      id="decomp-max"
+                      value={decompMaxComps}
+                      onChange={(e) => setDecompMaxComps(e.target.value)}
+                      inputMode="numeric"
+                      placeholder="8"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="decomp-quota" className="text-muted-foreground text-sm font-normal">
+                      单任务产物配额（MB）
+                    </Label>
+                    <Input
+                      id="decomp-quota"
+                      value={decompQuota}
+                      onChange={(e) => setDecompQuota(e.target.value)}
+                      inputMode="numeric"
+                      placeholder="2048"
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <span className="text-muted-foreground text-xs">并发固定 1（IDA 许可），不可调</span>
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <Button size="sm" disabled={!loaded || savingDecompile} onClick={saveDecompile}>
+                    保存反编译配置
                   </Button>
                 </div>
               </CardContent>

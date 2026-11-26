@@ -98,8 +98,8 @@ function mount() {
   const react = {
     useState: (initial) => [typeof initial === "function" ? initial() : initial, (value) => updates.push(value)],
     useRef: (initial) => {
-      // viewModeRef precedes the canvas container ref in GraphInner.
-      const ref = { current: refs.length === 1 ? {} : initial };
+      // The canvas container ref is GraphInner's first ref (the asset/network view-mode ref is gone).
+      const ref = { current: refs.length === 0 ? {} : initial };
       refs.push(ref);
       return ref;
     },

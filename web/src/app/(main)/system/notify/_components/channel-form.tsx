@@ -50,7 +50,7 @@ export function ConfigField({
   const help = def.help
     ? translate(def.help, {
         variables: "{{.Title}} {{.Batch}} {{.Count}} {{.HomeURL}} {{.SentAt}}",
-        fields: ".Name/.VulnClass/.Severity/.Summary/.Assets/.DetailURL/.StatusLabel",
+        fields: ".Name/.VulnClass/.Severity/.Summary/.Components/.DetailURL/.StatusLabel",
         jsonExample: "{{json .Xxx}}",
         rawExample: "{{.Xxx}}",
       })
@@ -157,7 +157,7 @@ export function FilterSummary({ filter }: { filter: NotificationFilter }) {
   if (filter.vulnclass_exclude?.length)
     parts.push(translate("notify.excludeWords", { count: filter.vulnclass_exclude.length }));
   if (filter.task_ids?.length) parts.push(translate("notify.tasks", { count: filter.task_ids.length }));
-  if (filter.asset_ids?.length) parts.push(translate("notify.assets", { count: filter.asset_ids.length }));
+  if (filter.component_ids?.length) parts.push(translate("notify.assets", { count: filter.component_ids.length }));
   if (filter.on_status_change) parts.push(translate("notify.withStatusChanges"));
   if (parts.length === 0) {
     return <p className="text-muted-foreground text-sm">{translate("notify.allFindings")}</p>;

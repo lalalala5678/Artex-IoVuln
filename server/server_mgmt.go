@@ -85,6 +85,10 @@ func decode(r *http.Request, v any) error { return json.NewDecoder(r.Body).Decod
 
 const taskDeleteDrainTimeout = 10 * time.Second
 
+// 归档前收尾录制：ffmpeg 收到 SIGINT 后要写完 moov 才退出，
+// 30s 足够 30 分钟量级的文件（实测 12KB/s，收尾在 1s 内）。
+const taskArchiveStopRecordingsTimeout = 30 * time.Second
+
 func canonicalTaskID(raw string) (string, bool) {
 	n, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || n <= 0 {
@@ -1556,7 +1560,7 @@ func skillRelPath(file string) (string, string) {
 }
 
 // walkSkillFiles returns all files under root (relative to root), sorted,
-// including files in subdirectories (scripts/, references/, assets/, etc.).
+// including files in subdirectories (scripts/, references/, components/, etc.).
 // walkSkillFiles returns all entries under root relative to root.
 // Directories are included with a trailing "/" so the frontend can distinguish
 // them from files and render empty folders in the tree.
@@ -1653,7 +1657,7 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fullPath := filepath.Join(skillPath, file)
-	// create parent subdirectory if needed (e.g. scripts/, references/, assets/)
+	// create parent subdirectory if needed (e.g. scripts/, references/, components/)
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
 		writeErr(w, 500, err.Error())
 		return

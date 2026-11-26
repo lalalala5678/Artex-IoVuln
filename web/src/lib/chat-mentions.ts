@@ -1,13 +1,8 @@
+// 与后端 server/chat_mentions.go 的 chatMentionKinds 一一对应：漏洞 / 组件 / 企业。
 export const mentionKinds = [
   { kind: "finding", label: "漏洞", alias: "finding", english: "Finding" },
-  { kind: "asset", label: "资产", alias: "asset", english: "Asset" },
+  { kind: "component", label: "组件", alias: "component", english: "Component" },
   { kind: "company", label: "企业", alias: "company", english: "Company" },
-  { kind: "endpoint", label: "接口", alias: "api", english: "Endpoint" },
-  { kind: "ip", label: "IP", alias: "ip", english: "IP" },
-  { kind: "app", label: "应用", alias: "app", english: "Application" },
-  { kind: "root_domain", label: "域名", alias: "domain", english: "Root domain" },
-  { kind: "subdomain", label: "子域名", alias: "subdomain", english: "Subdomain" },
-  { kind: "service", label: "服务", alias: "service", english: "Service" },
 ] as const;
 
 export type MentionKind = (typeof mentionKinds)[number]["kind"];
@@ -61,17 +56,15 @@ export function mentionToken(item: ChatMention) {
 
 export function selectedMentions(value: string, translate?: (key: string) => string) {
   // Keep recognizing Chinese tokens in saved drafts and conversation history.
-  return [
-    ...value.matchAll(
-      /@\[(finding|asset|company|endpoint|ip|app|root_domain|subdomain|service|漏洞|资产|企业|接口|IP|应用|域名|子域名|服务)#([0-9]+)(?: ([^\]\r\n]*))?\]/g,
-    ),
-  ].map((match) => {
-    const entry = mentionKinds.find((item) => item.kind === match[1] || item.label === match[1]);
-    const label = translate ? translate(`mention.${entry?.kind ?? "asset"}`) : (entry?.label ?? match[1]);
-    return {
-      token: match[0],
-      label: `${label} #${match[2]}${match[3] ? ` · ${match[3]}` : ""}`,
-      start: match.index,
-    };
-  });
+  return [...value.matchAll(/@\[(finding|component|company|漏洞|组件|企业)#([0-9]+)(?: ([^\]\r\n]*))?\]/g)].map(
+    (match) => {
+      const entry = mentionKinds.find((item) => item.kind === match[1] || item.label === match[1]);
+      const label = translate ? translate(`mention.${entry?.kind ?? "component"}`) : (entry?.label ?? match[1]);
+      return {
+        token: match[0],
+        label: `${label} #${match[2]}${match[3] ? ` · ${match[3]}` : ""}`,
+        start: match.index,
+      };
+    },
+  );
 }

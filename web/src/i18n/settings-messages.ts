@@ -130,8 +130,8 @@ export const settingsMessages = {
   "settings.backup.restoreFailedPrefix": ["恢复失败：", "Restore failed: "],
   "settings.backup.confirmTitle": ["用备份替换当前全部数据？", "Replace all current data with this backup?"],
   "settings.backup.confirmBody": [
-    "当前实例的任务、资产、漏洞、配置、文件和流量都会被「{{name}}」中的内容替换，且无法撤销。上传校验通过后程序会重启并停止当前运行中的任务；备份中未结束的任务在恢复后会保持暂停，不会自动继续执行。建议先下载一份当前数据的备份。",
-    "Tasks, assets, findings, settings, files and traffic on this instance will be replaced by the contents of “{{name}}”. This cannot be undone. After the upload is verified, ARTEX restarts and stops tasks currently running here; any unfinished tasks from the backup start paused rather than resuming automatically. Download a backup of the current data first.",
+    "当前实例的任务、组件、漏洞、配置、文件和流量都会被「{{name}}」中的内容替换，且无法撤销。上传校验通过后程序会重启并停止当前运行中的任务；备份中未结束的任务在恢复后会保持暂停，不会自动继续执行。建议先下载一份当前数据的备份。",
+    "Tasks, components, findings, settings, files and traffic on this instance will be replaced by the contents of “{{name}}”. This cannot be undone. After the upload is verified, ARTEX restarts and stops tasks currently running here; any unfinished tasks from the backup start paused rather than resuming automatically. Download a backup of the current data first.",
   ],
   "settings.backup.cancel": ["取消", "Cancel"],
   "settings.backup.confirm": ["替换并重启", "Replace and restart"],
@@ -401,8 +401,8 @@ export const settingsMessages = {
   ],
   "settings.bindTraffic": ["绑定流量", "Bind traffic"],
   "settings.bindTrafficHelp": [
-    "默认关闭，仅在 Agent 开关开启时可用。核对已抓取流量中的资产与凭据，关联真实请求或响应并保存匹配片段；不主动登录，也不把匹配流量视为验证成功。关闭 Agent 时同时停用，已有绑定保留。",
-    "Disabled by default and available only when the Agent is enabled. Match assets and credentials to captured traffic, link real requests or responses, and save matching excerpts. This does not sign in or treat matching traffic as successful verification. Disabling the Agent also disables this; existing bindings remain.",
+    "默认关闭，仅在 Agent 开关开启时可用。核对已抓取流量中的组件与凭据，关联真实请求或响应并保存匹配片段；不主动登录，也不把匹配流量视为验证成功。关闭 Agent 时同时停用，已有绑定保留。",
+    "Disabled by default and available only when the Agent is enabled. Match components and credentials to captured traffic, link real requests or responses, and save matching excerpts. This does not sign in or treat matching traffic as successful verification. Disabling the Agent also disables this; existing bindings remain.",
   ],
   "settings.webSearch": ["网络搜索", "Web search"],
   "settings.searchOn": [
@@ -775,6 +775,14 @@ export const settingsMessages = {
   "settings.keywords.chatSend": [
     "会话输入框 发送键位 Enter Shift",
     "chat input send shortcut keyboard Enter Shift Ctrl",
+  ],
+  "settings.keywords.findingAudit": [
+    "漏洞判重审计 判重 审计 Agent 重复漏洞 去重 Token",
+    "finding audit deduplication duplicate findings auditor agent tokens",
+  ],
+  "settings.keywords.decompile": [
+    "反编译 IDA idat 伪代码 伪C INP.py 二进制 组件",
+    "decompile IDA idat pseudocode INP.py binary components",
   ],
   "settings.failureCount": ["失败 {{count}} 次", "{{count}} failures"],
   "settings.failureCount_one": ["失败 {{count}} 次", "{{count}} failure"],

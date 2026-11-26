@@ -26,27 +26,27 @@ func findingPaginationParam(raw string, fallback, upperBound int) int {
 }
 
 // findingFilterFromQuery builds the shared findings filter from a request's
-// query string. 列表 / 分组 / 资产树 / 导出走同一份解析,新增筛选项只改这里。
+// query string. 列表 / 分组 / 组件树 / 导出走同一份解析,新增筛选项只改这里。
 func findingFilterFromQuery(q url.Values) db.FindingFilter {
 	return db.FindingFilter{
 		Severity:  normFilter(q.Get("severity")),
 		Status:    normFilter(q.Get("status")),
 		VulnClass: normFilter(q.Get("vulnclass")),
 		// task_id(独立于会切到「按任务节点」分支的 task 参数):全局表按任务筛选。
-		TaskID:        normFilter(q.Get("task_id")),
-		Query:         q.Get("q"),
-		Sort:          q.Get("sort"),
-		TimeDirection: q.Get("time_direction"),
-		From:          strings.TrimSpace(q.Get("from")),
-		To:            strings.TrimSpace(q.Get("to")),
-		AssetScope:    strings.TrimSpace(q.Get("asset_scope")),
+		TaskID:         normFilter(q.Get("task_id")),
+		Query:          q.Get("q"),
+		Sort:           q.Get("sort"),
+		TimeDirection:  q.Get("time_direction"),
+		From:           strings.TrimSpace(q.Get("from")),
+		To:             strings.TrimSpace(q.Get("to")),
+		ComponentScope: strings.TrimSpace(q.Get("component_scope")),
 	}
 }
 
-// findingAssetTree serves the「按资产」view's left-hand tree: every asset that
+// findingComponentTree serves the「按组件」view's left-hand tree: every component that
 // carries at least one matching finding, plus the ancestors needed to place it.
-func (s *Server) findingAssetTree(w http.ResponseWriter, r *http.Request) {
-	tree, err := s.m.pg.BuildFindingAssetTree(findingFilterFromQuery(r.URL.Query()))
+func (s *Server) findingComponentTree(w http.ResponseWriter, r *http.Request) {
+	tree, err := s.m.pg.BuildFindingComponentTree(findingFilterFromQuery(r.URL.Query()))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

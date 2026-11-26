@@ -193,7 +193,7 @@ func (s *ExplorationStore) Root() (description, goal string, err error) {
 	return d.String, goal, err
 }
 
-// AddNode writes a typed reasoning node with optional anchors to asset ids.
+// AddNode writes a typed reasoning node with optional anchors to component ids.
 func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
 	raw, _ := json.Marshal(payload)
 	tx, err := s.db.Begin()
@@ -209,7 +209,7 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 		return 0, err
 	}
 	for _, a := range anchors {
-		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
+		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, component_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
 			return 0, err
 		}
 	}
@@ -242,16 +242,29 @@ func (s *ExplorationStore) OriginFactID() (int64, error) {
 	return id, err
 }
 
-// Anchor records a node→asset reference edge (many-to-many): it captures which
-// global assets an exploration node touched, as lineage/provenance. The asset
+// Anchor records a node→component reference edge (many-to-many): it captures which
+// global components an exploration node touched, as lineage/provenance. The component
 // graph itself is global and shared — anchoring no longer gates visibility (any
-// task may read any asset via search); it only preserves the reasoning trail.
+// task may read any component via search); it only preserves the reasoning trail.
 // Idempotent.
-func (s *ExplorationStore) Anchor(nodeID, assetID int64) error {
-	if nodeID <= 0 || assetID <= 0 {
+func (s *ExplorationStore) Anchor(nodeID, componentID int64) error {
+	if nodeID <= 0 || componentID <= 0 {
 		return nil
 	}
-	_, err := s.db.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, nodeID, assetID)
+	_, err := s.db.Exec(`INSERT INTO exploration_anchors(node_id, component_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, nodeID, componentID)
+	return err
+}
+
+// AnchorMany 批量把多个组件锚到同一个节点（一条 SQL）。登记组件时用，
+// 避免 N 个组件做 N 次往返。
+func (s *ExplorationStore) AnchorMany(nodeID int64, componentIDs []int64) error {
+	if nodeID <= 0 || len(componentIDs) == 0 {
+		return nil
+	}
+	_, err := s.db.Exec(`
+INSERT INTO exploration_anchors(node_id, component_id)
+SELECT $1, u.id FROM unnest($2::bigint[]) AS u(id) WHERE u.id > 0
+ON CONFLICT DO NOTHING`, nodeID, componentIDs)
 	return err
 }
 
@@ -373,7 +386,7 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state=$4`, state, id, s.
 }
 
 // IntentCleanup summarizes the blackboard records removed when a user cancels
-// one worker intent. Global assets and traffic are deliberately not part of this
+// one worker intent. Global components and traffic are deliberately not part of this
 // operation; exploration anchors disappear only because their owning nodes do.
 type IntentCleanup struct {
 	Intents    int64 `json:"intents"`
@@ -1169,6 +1182,90 @@ WHERE exploration_id=$1 AND kind='goal' AND state='open')`, s.expID).Scan(&exist
 	return exists, err
 }
 
+// ExperienceRow is one intent's distilled experience as read by read_experience.
+type ExperienceRow struct {
+	IntentID   int64
+	Summary    string
+	Experience string
+	UpdatedAt  time.Time
+}
+
+// SetIntentExperience stores the experience distilled at the end of one intent.
+// Only a running intent of this exploration may be written. Re-runs overwrite the
+// previous note (appending would pollute retrieval); prevChars reports how much was
+// replaced so the caller can tell the model it replaced an earlier note.
+func (s *ExplorationStore) SetIntentExperience(intentID int64, text string) (prevChars int, err error) {
+	var state string
+	err = s.db.QueryRow(`SELECT state, COALESCE(length(experience),0) FROM exploration_nodes
+WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, intentID, s.expID).Scan(&state, &prevChars)
+	if err == sql.ErrNoRows {
+		return 0, fmt.Errorf("意图 %d 不存在于本任务", intentID)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if state != "running" {
+		return 0, fmt.Errorf("意图 %d 当前状态为 %s，只有运行中的意图能写经验", intentID, state)
+	}
+	if _, err = s.db.Exec(`UPDATE exploration_nodes SET experience=$1, experience_at=now(), updated_at=now()
+WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, text, intentID, s.expID); err != nil {
+		return 0, err
+	}
+	return prevChars, nil
+}
+
+// IntentExperienceWrittenSince reports whether this intent's experience was written
+// at or after since — i.e. by the run that started at since. This is the check the
+// experience gate uses: "did THIS run write one", not "does a note exist at all"
+// (a rerun must refresh the note; last run's note does not count).
+func (s *ExplorationStore) IntentExperienceWrittenSince(intentID int64, since time.Time) (bool, error) {
+	var ok bool
+	err := s.db.QueryRow(`SELECT COALESCE(experience,'') <> '' AND experience_at IS NOT NULL AND experience_at >= $3
+FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, intentID, s.expID, since).Scan(&ok)
+	if err == sql.ErrNoRows {
+		return false, fmt.Errorf("意图 %d 不存在于本任务", intentID)
+	}
+	return ok, err
+}
+
+// IntentExperience returns one intent's experience. An empty string means the
+// intent finished without distilling anything ("" is the column default).
+func (s *ExplorationStore) IntentExperience(intentID int64) (string, error) {
+	var exp string
+	err := s.db.QueryRow(`SELECT COALESCE(experience,'') FROM exploration_nodes
+WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, intentID, s.expID).Scan(&exp)
+	if err == sql.ErrNoRows {
+		return "", fmt.Errorf("意图 %d 不存在于本任务", intentID)
+	}
+	return exp, err
+}
+
+// IntentExperiences returns this task's non-empty experiences, newest first — the
+// candidate pool for read_experience. Deliberately scoped to one exploration: the
+// notes carry target hosts and firmware internals, so they must not leak across tasks.
+func (s *ExplorationStore) IntentExperiences(limit int) ([]ExperienceRow, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.db.Query(`SELECT id, COALESCE(payload->>'summary',''), experience, updated_at
+FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND experience <> ''
+ORDER BY id DESC LIMIT $2`, s.expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ExperienceRow
+	for rows.Next() {
+		var r ExperienceRow
+		if err := rows.Scan(&r.IntentID, &r.Summary, &r.Experience, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // ClaimIntent atomically moves an open intent to running. Returns true if claimed.
 func (s *ExplorationStore) ClaimIntent(id int64, owner string) (bool, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='running', owner=$1
@@ -1447,6 +1544,7 @@ func (s *ExplorationStore) TokenStatsBySession() ([]SessionTokenUsage, error) {
 		CASE
 			WHEN COALESCE(a.worker,'')='mainagent' THEN 'main:' || COALESCE(a.main_seg,0)::text
 			WHEN COALESCE(a.worker,'')='planner' THEN 'plan'
+			WHEN COALESCE(a.worker,'')='auditor' THEN 'audit'
 			WHEN n.id IS NOT NULL THEN 'intent:' || n.id::text
 			ELSE ''
 		END AS session_key,
@@ -1456,7 +1554,7 @@ func (s *ExplorationStore) TokenStatsBySession() ([]SessionTokenUsage, error) {
 	LEFT JOIN exploration_nodes n
 	  ON n.id=a.node_id AND n.exploration_id=a.exploration_id AND n.kind='intent'
 	WHERE a.exploration_id=$1 AND a.kind='result'
-	  AND (COALESCE(a.worker,'') IN ('mainagent','planner') OR n.id IS NOT NULL)
+	  AND (COALESCE(a.worker,'') IN ('mainagent','planner','auditor') OR n.id IS NOT NULL)
 	GROUP BY session_key
 	ORDER BY session_key`, s.expID)
 	if err != nil {
@@ -1692,7 +1790,7 @@ func (s *ExplorationStore) ActivityMaxID() (int64, error) {
 // MainSession is one resettable main-agent conversation segment of a task. Segment 0
 // is the original session (implicit, never stored); further segments are created by
 // "新建会话" to start the main agent on a clean transcript while the task's graph,
-// assets and goal stay shared.
+// components and goal stay shared.
 type MainSession struct {
 	Seq       int       `json:"seq"`
 	CreatedAt time.Time `json:"created_at"`
@@ -1729,7 +1827,7 @@ func (s *ExplorationStore) ListMainSessions() ([]MainSession, error) {
 }
 
 // NewMainSession creates the next main-session segment (seq = current+1) and returns
-// it. It touches only main_sessions — the task's exploration graph/assets/goal are
+// it. It touches only main_sessions — the task's exploration graph/components/goal are
 // untouched, so the new session starts with a clean transcript over the same task.
 func (s *ExplorationStore) NewMainSession() (MainSession, error) {
 	var m MainSession
@@ -1876,9 +1974,9 @@ func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit in
 	return scanTrace(rows)
 }
 
-// AssetRef is a compact exploration node (intent/fact/finding) that references an
-// asset via an anchor — for the coverage graph's node drawer.
-type AssetRef struct {
+// ComponentRef is a compact exploration node (intent/fact/finding) that references an
+// component via an anchor — for the coverage graph's node drawer.
+type ComponentRef struct {
 	ID           int64  `json:"id"`
 	Kind         string `json:"kind"`
 	State        string `json:"state"`
@@ -1887,25 +1985,25 @@ type AssetRef struct {
 	Inherited    bool   `json:"inherited,omitempty"`
 }
 
-// AssetRefs returns the intents / facts / findings in THIS exploration anchored to
-// the given asset id (newest first) — what this task tested / concluded about it.
-func (s *ExplorationStore) AssetRefs(assetID int64) ([]AssetRef, error) {
-	if assetID <= 0 {
-		return []AssetRef{}, nil
+// ComponentRefs returns the intents / facts / findings in THIS exploration anchored to
+// the given component id (newest first) — what this task tested / concluded about it.
+func (s *ExplorationStore) ComponentRefs(componentID int64) ([]ComponentRef, error) {
+	if componentID <= 0 {
+		return []ComponentRef{}, nil
 	}
 	rows, err := s.db.Query(`
 SELECT en.id, en.kind, en.state, en.payload
 FROM exploration_anchors ea
 JOIN exploration_nodes en ON en.id = ea.node_id
-WHERE ea.asset_id = $1 AND en.exploration_id = $2 AND en.kind IN ('intent','fact','finding')
-ORDER BY en.id DESC`, assetID, s.expID)
+WHERE ea.component_id = $1 AND en.exploration_id = $2 AND en.kind IN ('intent','fact','finding')
+ORDER BY en.id DESC`, componentID, s.expID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []AssetRef{}
+	out := []ComponentRef{}
 	for rows.Next() {
-		var r AssetRef
+		var r ComponentRef
 		var payload []byte
 		if err := rows.Scan(&r.ID, &r.Kind, &r.State, &payload); err != nil {
 			return nil, err
@@ -2016,6 +2114,6 @@ func (s *ExplorationStore) ActivityByIDsForTerminalIntents(ids []int64) ([]Activ
 // AddStandaloneFinding writes a finding to the standalone findings table, which
 // persists across task deletion (task_id / node_id become NULL when the task or
 // exploration node is deleted). taskID and nodeID may be 0 (stored as NULL).
-func (s *ExplorationStore) AddStandaloneFinding(taskID, nodeID int64, vulnclass, name, severity, summary, evidence, worker string, assetIDs []int64) (int64, error) {
-	return s.db.AddFinding(taskID, nodeID, vulnclass, name, severity, summary, evidence, worker, assetIDs)
+func (s *ExplorationStore) AddStandaloneFinding(taskID, nodeID int64, vulnclass, name, severity, summary, evidence, worker string, componentIDs []int64) (int64, error) {
+	return s.db.AddFinding(taskID, nodeID, vulnclass, name, severity, summary, evidence, worker, componentIDs)
 }

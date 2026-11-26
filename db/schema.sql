@@ -37,79 +37,164 @@ DROP TRIGGER IF EXISTS trg_companies_upd ON companies;
 CREATE TRIGGER trg_companies_upd BEFORE UPDATE ON companies
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
-CREATE TABLE IF NOT EXISTS assets (
+-- 组件层：一行 = 固件里的一个软件实体（web 服务、mqtt broker、ros 节点…）。
+-- 复用系统既有的语义字段，避免另起一套词汇：
+--   type         组件类型（取代原网络资产类型枚举）
+--   component_name 组件名（lighttpd / mosquitto / roscore）
+--   port/open_ports 监听端口
+--   technologies 相关库/指纹（openssl、busybox…）
+--   status       复用 tasks/findings 的状态词：pending 待挖 / running 挖掘中 /
+--                completed 挖完 / ignored 不适用
+-- 新增列都是系统里原本没有、又确实必需的：version/vendor/binary/config_path/
+-- started_by/firmware_sha256/notes。
+-- 老库迁移：assets 就地改名为 components（不新建表、不搬数据）
+DO $$
+BEGIN
+    IF to_regclass('assets') IS NOT NULL AND to_regclass('components') IS NULL THEN
+        ALTER TABLE assets RENAME TO components;
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS components (
     id              BIGSERIAL PRIMARY KEY,
-    type            TEXT NOT NULL CHECK (type IN (
-                        'root_domain','ip','subdomain','app','service','endpoint'
-                    )),
+    type            TEXT DEFAULT 'other',
     company_id      BIGINT REFERENCES companies(id) ON DELETE SET NULL,
-    -- explicit: caller/user selected the company; scope: derived from company_scope.
-    -- Existing installations are conservatively migrated as explicit so a scope
-    -- rebuild can never erase a historical manual association.
-    company_source  TEXT NOT NULL DEFAULT 'explicit'
-                    CHECK (company_source IN ('explicit','scope')),
     task_ids        BIGINT[] NOT NULL DEFAULT '{}',
-    domain          TEXT,
-    root_domain     TEXT,
-    ip              TEXT,
-    c_segment       CIDR,
+    component_name  TEXT,
     port            INTEGER CHECK (port BETWEEN 1 AND 65535),
-    icp             TEXT,
-    bound_domains   TEXT[]  NOT NULL DEFAULT '{}',
-    open_ports      JSONB[] NOT NULL DEFAULT '{}',
-    record_type     TEXT,
-    record_value    TEXT[],
-    bundle_id       TEXT,
-    app_name        TEXT,
-    category        TEXT,
-    app_description TEXT,
-    app_icp         TEXT,
-    url             TEXT,
-    service_type    TEXT CHECK (service_type IN ('http','other')),
-    service_name    TEXT,
-    favicon_mmh3    TEXT,
-    status_code     INTEGER,
-    content_length  BIGINT,
-    page_title      TEXT,
-    technologies    TEXT[]  NOT NULL DEFAULT '{}',
-    auth            JSONB[] NOT NULL DEFAULT '{}',
-    method          TEXT,
-    params          JSONB[] NOT NULL DEFAULT '{}',
-    extra           JSONB   NOT NULL DEFAULT '{}',
+    technologies    TEXT[] NOT NULL DEFAULT '{}',
+    firmware_sha256 TEXT,
+    version         TEXT,
+    vendor          TEXT,
+    binary_path     TEXT,
+    config_path     TEXT,
+    started_by      TEXT,
+    status          TEXT NOT NULL DEFAULT 'pending',
+    notes           TEXT NOT NULL DEFAULT '',
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_seen       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_av2_root_domain  ON assets(domain) WHERE type = 'root_domain';
-CREATE UNIQUE INDEX IF NOT EXISTS uq_av2_ip           ON assets(ip)     WHERE type = 'ip';
-CREATE UNIQUE INDEX IF NOT EXISTS uq_av2_subdomain    ON assets(domain, COALESCE(record_type,'')) WHERE type = 'subdomain';
-CREATE UNIQUE INDEX IF NOT EXISTS uq_av2_app_bundle   ON assets(bundle_id) WHERE type = 'app' AND bundle_id IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_av2_app_name     ON assets(app_name)  WHERE type = 'app' AND bundle_id IS NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_av2_service_http ON assets(url) WHERE type = 'service' AND service_type = 'http';
-CREATE UNIQUE INDEX IF NOT EXISTS uq_av2_service_other
-    ON assets(COALESCE(domain,''), COALESCE(ip,''), port, service_name) WHERE type = 'service' AND service_type = 'other';
-CREATE UNIQUE INDEX IF NOT EXISTS uq_av2_endpoint     ON assets(url, method) WHERE type = 'endpoint';
-CREATE INDEX IF NOT EXISTS idx_av2_company      ON assets(company_id)       WHERE company_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_av2_company_type ON assets(company_id, type) WHERE company_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_av2_task_ids     ON assets USING GIN(task_ids);
-CREATE INDEX IF NOT EXISTS idx_av2_domain       ON assets(domain)      WHERE domain IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_av2_root_domain  ON assets(root_domain) WHERE root_domain IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_av2_ip           ON assets(ip)          WHERE ip IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_av2_c_segment    ON assets USING GIST(c_segment inet_ops) WHERE c_segment IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_av2_technologies ON assets USING GIN(technologies) WHERE type = 'service';
-CREATE INDEX IF NOT EXISTS idx_av2_bound_domains ON assets USING GIN(bound_domains) WHERE type = 'ip';
-CREATE INDEX IF NOT EXISTS idx_av2_open_ports   ON assets USING GIN(open_ports)    WHERE type = 'ip';
-CREATE INDEX IF NOT EXISTS idx_av2_last_seen    ON assets(last_seen DESC);
-CREATE INDEX IF NOT EXISTS idx_av2_type_seen    ON assets(type, last_seen DESC);
-ALTER TABLE assets ADD COLUMN IF NOT EXISTS company_source TEXT;
-UPDATE assets SET company_source = 'explicit' WHERE company_source IS NULL;
-ALTER TABLE assets ALTER COLUMN company_source SET DEFAULT 'explicit';
-ALTER TABLE assets ALTER COLUMN company_source SET NOT NULL;
-ALTER TABLE assets DROP CONSTRAINT IF EXISTS assets_company_source_check;
-ALTER TABLE assets ADD CONSTRAINT assets_company_source_check
-    CHECK (company_source IN ('explicit','scope'));
-DROP TRIGGER IF EXISTS trg_av2_upd ON assets;
-CREATE TRIGGER trg_av2_upd BEFORE UPDATE ON assets
+
+
+-- 删掉网络资产专用列（DROP COLUMN 会连带清掉引用它们的索引与约束）
+ALTER TABLE components
+    DROP COLUMN IF EXISTS domain,
+    DROP COLUMN IF EXISTS root_domain,
+    DROP COLUMN IF EXISTS ip,
+    DROP COLUMN IF EXISTS c_segment,
+    DROP COLUMN IF EXISTS icp,
+    DROP COLUMN IF EXISTS bound_domains,
+    DROP COLUMN IF EXISTS record_type,
+    DROP COLUMN IF EXISTS record_value,
+    DROP COLUMN IF EXISTS bundle_id,
+    DROP COLUMN IF EXISTS app_name,
+    DROP COLUMN IF EXISTS category,
+    DROP COLUMN IF EXISTS app_description,
+    DROP COLUMN IF EXISTS app_icp,
+    DROP COLUMN IF EXISTS url,
+    DROP COLUMN IF EXISTS service_type,
+    DROP COLUMN IF EXISTS favicon_mmh3,
+    DROP COLUMN IF EXISTS status_code,
+    DROP COLUMN IF EXISTS content_length,
+    DROP COLUMN IF EXISTS page_title,
+    DROP COLUMN IF EXISTS auth,
+    DROP COLUMN IF EXISTS method,
+    DROP COLUMN IF EXISTS params,
+    DROP COLUMN IF EXISTS company_source;
+
+-- 老库补齐组件列
+ALTER TABLE components
+    ADD COLUMN IF NOT EXISTS firmware_sha256 TEXT,
+    ADD COLUMN IF NOT EXISTS version     TEXT,
+    ADD COLUMN IF NOT EXISTS vendor      TEXT,
+    ADD COLUMN IF NOT EXISTS binary_path TEXT,
+    ADD COLUMN IF NOT EXISTS config_path TEXT,
+    ADD COLUMN IF NOT EXISTS started_by  TEXT,
+    ADD COLUMN IF NOT EXISTS component_name TEXT,
+    ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending',
+    ADD COLUMN IF NOT EXISTS notes  TEXT NOT NULL DEFAULT '';
+
+-- 老库列名对齐：service_name → component_name（组件名）
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'components' AND column_name = 'service_name')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'components' AND column_name = 'component_name') THEN
+        ALTER TABLE components RENAME COLUMN service_name TO component_name;
+    END IF;
+END $$;
+
+-- type 值域换成组件类型（先把老数据迁正，再加 CHECK，否则老值会挡住约束）
+ALTER TABLE components ALTER COLUMN type SET DEFAULT 'other';
+ALTER TABLE components DROP CONSTRAINT IF EXISTS assets_type_check;
+ALTER TABLE components DROP CONSTRAINT IF EXISTS components_type_check;
+ALTER TABLE components DROP CONSTRAINT IF EXISTS components_status_check;
+
+-- 老库列名对齐：service_name → component_name（组件名）
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'components' AND column_name = 'service_name')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'components' AND column_name = 'component_name') THEN
+        ALTER TABLE components RENAME COLUMN service_name TO component_name;
+    END IF;
+END $$;
+
+-- 剩下的网络资产行（域名/IP/子域/APP/端点）没有组件语义，删除
+DELETE FROM components
+ WHERE COALESCE(component_name,'') = ''
+    OR type NOT IN ('web','mqtt','ros','ssh','telnet','upnp','onvif','rtsp','ftp','other');
+
+-- 收紧约束
+ALTER TABLE components ADD CONSTRAINT components_type_check
+    CHECK (type IN ('web','mqtt','ros','ssh','telnet','upnp','onvif','rtsp','ftp','other'));
+-- 状态词沿用系统既有枚举（tasks: pending/running/completed；findings: ignored）
+ALTER TABLE components ADD CONSTRAINT components_status_check
+    CHECK (status IN ('pending','running','completed','ignored'));
+ALTER TABLE components ALTER COLUMN type SET NOT NULL;
+ALTER TABLE components ALTER COLUMN component_name SET NOT NULL;
+
+-- 索引：唯一键 = (固件, 类型, 组件名, 版本)；同任务多固件的同名组件各占一行
+DROP INDEX IF EXISTS uq_av2_root_domain;
+DROP INDEX IF EXISTS uq_av2_ip;
+DROP INDEX IF EXISTS uq_av2_subdomain;
+DROP INDEX IF EXISTS uq_av2_app_bundle;
+DROP INDEX IF EXISTS uq_av2_app_name;
+DROP INDEX IF EXISTS uq_av2_service_http;
+DROP INDEX IF EXISTS uq_av2_service_other;
+DROP INDEX IF EXISTS uq_av2_endpoint;
+DROP INDEX IF EXISTS idx_av2_company;
+DROP INDEX IF EXISTS idx_av2_company_type;
+DROP INDEX IF EXISTS idx_av2_task_ids;
+DROP INDEX IF EXISTS idx_av2_domain;
+DROP INDEX IF EXISTS idx_av2_root_domain;
+DROP INDEX IF EXISTS idx_av2_ip;
+DROP INDEX IF EXISTS idx_av2_c_segment;
+DROP INDEX IF EXISTS idx_av2_technologies;
+DROP INDEX IF EXISTS idx_av2_bound_domains;
+DROP INDEX IF EXISTS idx_av2_open_ports;
+DROP INDEX IF EXISTS idx_av2_last_seen;
+DROP INDEX IF EXISTS idx_av2_type_seen;
+
+-- 老库的 assets 表是 RENAME 过来的，列默认值随原表定义；task_ids 在老表里可空，
+-- 组件表要求非空数组，这里补默认值（幂等）。
+ALTER TABLE components ALTER COLUMN task_ids SET DEFAULT '{}';
+UPDATE components SET task_ids = '{}' WHERE task_ids IS NULL;
+ALTER TABLE components ALTER COLUMN task_ids SET NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_components_v1 ON components(
+    COALESCE(firmware_sha256,''), type, component_name, COALESCE(version,''));
+CREATE INDEX IF NOT EXISTS idx_components_task_ids ON components USING GIN(task_ids);
+CREATE INDEX IF NOT EXISTS idx_components_type      ON components(type);
+CREATE INDEX IF NOT EXISTS idx_components_status    ON components(status);
+CREATE INDEX IF NOT EXISTS idx_components_last_seen ON components(last_seen DESC);
+
+DROP TRIGGER IF EXISTS trg_av2_upd ON components;
+DROP TRIGGER IF EXISTS trg_components_upd ON components;
+CREATE TRIGGER trg_components_upd BEFORE UPDATE ON components
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 CREATE TABLE IF NOT EXISTS company_scope (
@@ -200,6 +285,12 @@ ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS delete_reason TEXT;
 -- a node most recently went from "has a live downstream branch" to none (NULL = hot).
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS content_version  INT    NOT NULL DEFAULT 0;
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS cold_since_round BIGINT;
+-- 意图经验(experience):一条意图结束后沉淀的经验正文,供 read_experience 检索。
+-- 刻意不进 nodeCols(db/exploration.go):列表/态势查询绝不能把经验全文拖进上下文。
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS experience TEXT NOT NULL DEFAULT '';
+-- experience_at:经验最后一次写入时间。经验校验按"本轮有没有写"(experience_at >= 本轮开始)
+-- 判定,而不是"列里有没有旧内容"——重跑必须刷新经验,上一轮留下的旧经验不算数。
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS experience_at TIMESTAMPTZ;
 -- ck_node_kind: existing installs predate the 'digest' kind — recreate to allow it.
 DO $$
 BEGIN
@@ -274,11 +365,21 @@ BEGIN
 END $$;
 
 CREATE TABLE IF NOT EXISTS exploration_anchors (
-    node_id   BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
-    asset_id  BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
-    PRIMARY KEY (node_id, asset_id)
+    node_id      BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    component_id BIGINT NOT NULL REFERENCES components(id) ON DELETE CASCADE,
+    PRIMARY KEY (node_id, component_id)
 );
-CREATE INDEX IF NOT EXISTS idx_anchor_asset ON exploration_anchors(asset_id);
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'exploration_anchors' AND column_name = 'asset_id')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'exploration_anchors' AND column_name = 'component_id') THEN
+        ALTER TABLE exploration_anchors RENAME COLUMN asset_id TO component_id;
+    END IF;
+END $$;
+DROP INDEX IF EXISTS idx_anchor_asset;
+CREATE INDEX IF NOT EXISTS idx_anchor_component ON exploration_anchors(component_id);
 
 -- task_constraints: operator-authored operation constraints (allow/deny) for a task.
 -- Extracted by the goals decomposer at round 0 (from goal/description), editable at
@@ -672,54 +773,60 @@ CREATE TABLE IF NOT EXISTS task_relations (
 );
 CREATE INDEX IF NOT EXISTS idx_task_relations_source ON task_relations(source_task_id);
 
--- Task/asset provenance supplements the legacy assets.task_ids association. The
--- array remains the compatibility source for existing query and cleanup paths;
--- this relation records how each association was obtained for operator review.
-CREATE TABLE IF NOT EXISTS task_asset_links (
+-- 任务↔组件关联（记录关联来源，供运维核对）。components.task_ids 仍是兼容主索引。
+DO $$
+BEGIN
+    IF to_regclass('task_asset_links') IS NOT NULL
+       AND to_regclass('task_component_links') IS NULL THEN
+        ALTER TABLE task_asset_links RENAME TO task_component_links;
+        ALTER TABLE task_component_links RENAME COLUMN asset_id TO component_id;
+    END IF;
+END $$;
+DROP INDEX IF EXISTS idx_task_asset_links_asset;
+CREATE TABLE IF NOT EXISTS task_component_links (
     task_id        BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    asset_id       BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    component_id   BIGINT NOT NULL REFERENCES components(id) ON DELETE CASCADE,
     source         TEXT NOT NULL DEFAULT 'system',
     source_summary TEXT NOT NULL DEFAULT '',
     source_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (task_id, asset_id)
+    PRIMARY KEY (task_id, component_id)
 );
-CREATE INDEX IF NOT EXISTS idx_task_asset_links_asset ON task_asset_links(asset_id, task_id);
-CREATE INDEX IF NOT EXISTS idx_task_asset_links_node ON task_asset_links(source_node_id)
+CREATE INDEX IF NOT EXISTS idx_task_component_links_component ON task_component_links(component_id, task_id);
+CREATE INDEX IF NOT EXISTS idx_task_component_links_node ON task_component_links(source_node_id)
     WHERE source_node_id IS NOT NULL;
-DROP TRIGGER IF EXISTS trg_task_asset_links_upd ON task_asset_links;
-CREATE TRIGGER trg_task_asset_links_upd BEFORE UPDATE ON task_asset_links
+DROP TRIGGER IF EXISTS trg_task_asset_links_upd ON task_component_links;
+DROP TRIGGER IF EXISTS trg_task_component_links_upd ON task_component_links;
+CREATE TRIGGER trg_task_component_links_upd BEFORE UPDATE ON task_component_links
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- Keep provenance rows synchronized when existing asset upsert paths append or
--- remove task ids. Detailed callers overwrite the generic source after upsert.
-CREATE OR REPLACE FUNCTION sync_task_asset_links() RETURNS trigger AS $$
+CREATE OR REPLACE FUNCTION sync_task_component_links() RETURNS trigger AS $$
 BEGIN
-    INSERT INTO task_asset_links(task_id, asset_id, source, source_summary)
+    INSERT INTO task_component_links(task_id, component_id, source, source_summary)
     SELECT task.id, NEW.id, 'system', '任务执行期间自动关联'
     FROM unnest(NEW.task_ids) AS requested(task_id)
     JOIN tasks task ON task.id=requested.task_id AND task.deleted_at IS NULL
-    ON CONFLICT (task_id, asset_id) DO NOTHING;
+    ON CONFLICT (task_id, component_id) DO NOTHING;
 
-    DELETE FROM task_asset_links link
-    WHERE link.asset_id=NEW.id
+    DELETE FROM task_component_links link
+    WHERE link.component_id=NEW.id
       AND NOT (link.task_id=ANY(NEW.task_ids));
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
-DROP TRIGGER IF EXISTS trg_assets_task_links ON assets;
-CREATE TRIGGER trg_assets_task_links AFTER INSERT OR UPDATE OF task_ids ON assets
-    FOR EACH ROW EXECUTE FUNCTION sync_task_asset_links();
+DROP TRIGGER IF EXISTS trg_assets_task_links ON components;
+DROP TRIGGER IF EXISTS trg_components_task_links ON components;
+CREATE TRIGGER trg_components_task_links AFTER INSERT OR UPDATE OF task_ids ON components
+    FOR EACH ROW EXECUTE FUNCTION sync_task_component_links();
+DROP FUNCTION IF EXISTS sync_task_asset_links();
 
--- Existing installations receive an auditable legacy source without rewriting
--- task_ids. Ignore stale array ids that no longer resolve to a live task.
-INSERT INTO task_asset_links(task_id, asset_id, source, source_summary)
-SELECT task.id, asset.id, 'legacy', '由历史任务资产关联迁移'
-FROM assets asset
-CROSS JOIN LATERAL unnest(asset.task_ids) AS requested(task_id)
+INSERT INTO task_component_links(task_id, component_id, source, source_summary)
+SELECT task.id, comp.id, 'legacy', '由历史任务资产关联迁移'
+FROM components comp
+CROSS JOIN LATERAL unnest(comp.task_ids) AS requested(task_id)
 JOIN tasks task ON task.id=requested.task_id AND task.deleted_at IS NULL
-ON CONFLICT (task_id, asset_id) DO NOTHING;
+ON CONFLICT (task_id, component_id) DO NOTHING;
 
 -- Ordered task-level LLM failover chain. A quota-exhausted entry is skipped
 -- until the user saves/resets the chain, which clears all failure state.
@@ -759,6 +866,11 @@ WHERE t.active_llm_profile_id IS NULL
   AND t.llm_profile_id IS NOT NULL
   AND EXISTS (SELECT 1 FROM task_llm_profiles x WHERE x.task_id=t.id AND x.profile_id=t.llm_profile_id);
 
+-- =====================================================================
+-- 资产合集（Asset Collections）：以 FOFA 查询语法命名、精确冻结一次收集到的
+-- 资产合集（FOFA 同步产物）随资产概念一起下线，DDL 已删除；
+-- 老库的 asset_collections / asset_collection_members 在下面 task_scope 段落里 DROP。
+
 -- 任务测试范围（资产覆盖度的分母 + 授权边界）。
 --   自动填(source='auto')：insertAssets 顶层按 worker 显式插入的资产类型加保守范围
 --     （root_domain→root_domain，subdomain/service/endpoint→subdomain(host)，ip→ip）；
@@ -768,27 +880,53 @@ WHERE t.active_llm_profile_id IS NULL
 CREATE TABLE IF NOT EXISTS task_scope (
     id          BIGSERIAL PRIMARY KEY,
     task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    kind        TEXT NOT NULL CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword')),
+    kind        TEXT NOT NULL CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword','collection','firmware','device')),
     company_id  BIGINT REFERENCES companies(id) ON DELETE CASCADE,  -- kind='company'
     domain      TEXT,          -- root_domain / subdomain
     net         CIDR,          -- ip / cidr
-    value       TEXT,          -- icp / keyword
+    value       TEXT,          -- icp / keyword / firmware(文件名) / device(型号)
+    sha256      TEXT,          -- kind='firmware'：固件内容 sha256（小写 64 hex），与 value 一起构成固件唯一键
     source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual')),
     reason      TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- 旧库升级：扩展任务范围，使其与企业范围的单文本框识别能力一致。
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
+-- 固件/靶机作为任务目标：固件靠 value(文件名) + sha256 唯一标识；靶机用 net 存 IP、value 存型号。
+-- 组件已由 components 表承载，任务范围只记录授权边界，不再用于覆盖度匹配。
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS sha256 TEXT;
+-- 固件的厂商/版本：只对 kind='firmware' 有意义。同一 sha256 的所有行保持同一份值
+-- （写入时按 sha 全量同步）；人可覆盖（meta_source='manual'），agent 只能补空。
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS vendor TEXT;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS version TEXT;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS meta_source TEXT;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS meta_updated_at TIMESTAMPTZ;
+-- 建任务时人填的固件厂商/版本：此刻还没有 sha，先落在任务上暂存，
+-- 上传固件拿到 sha 后写进 task_scope 并清空这两列。
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS firmware_vendor TEXT;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS firmware_version TEXT;
+-- 资产合集下线：先摘列（连带外键）再删表。
+ALTER TABLE task_scope DROP COLUMN IF EXISTS collection_id;
+DROP INDEX IF EXISTS idx_ts_collection;
+DROP TABLE IF EXISTS asset_collection_members;
+DROP TABLE IF EXISTS asset_collections;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;
 ALTER TABLE task_scope ADD CONSTRAINT task_scope_kind_check
-    CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword'));
+    CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword','firmware','device'));
 -- 去重：同一 task 的同一条范围只存一次（自动填批量插入靠它幂等）。
 DROP INDEX IF EXISTS uq_task_scope;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v2 ON task_scope(
-    task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''));
+DROP INDEX IF EXISTS uq_task_scope_v2;
+DROP INDEX IF EXISTS uq_task_scope_v3;
+DROP INDEX IF EXISTS uq_task_scope_v4;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v5 ON task_scope(
+    task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''), COALESCE(sha256,''));
 CREATE INDEX IF NOT EXISTS idx_ts_domain  ON task_scope(domain) WHERE kind IN ('root_domain','subdomain');
 CREATE INDEX IF NOT EXISTS idx_ts_net     ON task_scope USING GIST(net inet_ops) WHERE kind IN ('ip','cidr');
 CREATE INDEX IF NOT EXISTS idx_ts_company ON task_scope(company_id) WHERE kind = 'company';
+-- extract_path: kind='firmware' 行的解包产物目录（相对任务目录，如 firmware/rootfs）。
+-- NULL = 这份固件还没解包；由 worker 的 register_extract 在首次解包后回填（上传时不写）。
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS extract_path TEXT;
+CREATE INDEX IF NOT EXISTS idx_ts_extract ON task_scope(task_id, sha256) WHERE kind = 'firmware';
 
 -- =====================================================================
 -- E. Agents / 提示词模板 / 变量目录
@@ -818,6 +956,9 @@ CREATE TABLE IF NOT EXISTS agents (
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT agents_role_ck CHECK (role IN ('goals','main','planner','worker','assistant'))
 );
+-- agents.role 白名单：判重审计（auditor）是新的内置角色，扩一次 CHECK（幂等重建）。
+ALTER TABLE agents DROP CONSTRAINT IF EXISTS agents_role_ck;
+ALTER TABLE agents ADD  CONSTRAINT agents_role_ck CHECK (role IN ('goals','main','planner','worker','assistant','auditor'));
 -- 加列迁移(已发版,旧库升级补列;新库 CREATE 已含。迁移不带 CHECK:旧库存量安全 + 后端写入白名单兜底)。
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_run_mode     TEXT    NOT NULL DEFAULT 'serial';
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_merge_mode   TEXT    NOT NULL DEFAULT 'all';
@@ -884,12 +1025,8 @@ DROP TRIGGER IF EXISTS trg_mcp_upd ON mcp_servers;
 CREATE TRIGGER trg_mcp_upd BEFORE UPDATE ON mcp_servers
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- 默认数据源占位：ScopeSentry 资产同步 MCP（地址与认证均留空、未启用）。
--- 供「资产同步」页检测数据源是否已配置；用户在页面填入 url 与 X-API-Key 后再启用。
--- 仅在缺失时插入，绝不覆盖用户已配置/已启用的服务器（schema.sql 每次启动都会 Exec）。
-INSERT INTO mcp_servers (name, transport, url, env, enabled)
-VALUES ('ScopeSentry', 'http', NULL, '{"X-API-Key":""}', false)
-ON CONFLICT (name) DO NOTHING;
+-- 旧版会在这里播种一个 ScopeSentry 资产同步 MCP 占位；资产同步整块下线后不再播种。
+-- 老库里遗留的那一条（disabled、url 为空）可手工删除，不影响任何功能。
 
 CREATE TABLE IF NOT EXISTS mcp_tools_cache (
     id            BIGSERIAL PRIMARY KEY,
@@ -1173,7 +1310,9 @@ CREATE TABLE IF NOT EXISTS findings (
     summary     TEXT NOT NULL DEFAULT '',
     evidence    TEXT NOT NULL DEFAULT '',
     worker      TEXT NOT NULL DEFAULT '',
-    asset_ids   JSONB NOT NULL DEFAULT '[]',
+    component_ids JSONB NOT NULL DEFAULT '[]',
+    -- PoC 文件名列表（save_poc 的产物；report_finding 结构化传入，不再靠解析 evidence 文本）
+    poc_files   JSONB NOT NULL DEFAULT '[]',
     -- 处置状态：pending 待处理 / in_progress 处理中 / confirmed 已确认 / resolved 已处理 / fixed 已修复 /
     -- false_positive 误报 / ignored 忽略 / duplicate 重复 / risk_accepted 风险接受。
     -- 取值不加 CHECK：旧库靠下面的 ALTER 补列,CHECK 无法回填,统一由 server 侧白名单校验。
@@ -1183,15 +1322,46 @@ CREATE TABLE IF NOT EXISTS findings (
     report_conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- findings.poc_files：漏洞 → PoC 文件的结构化关联
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS poc_files JSONB NOT NULL DEFAULT '[]';
+
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS name   TEXT NOT NULL DEFAULT '';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report TEXT NOT NULL DEFAULT '';
+-- 漏洞判重审计（auditor）：merged_from 存被合并旧行的完整快照（一维平表）；
+-- audited_at/audit_result 记录归位结论，人工重审时用来判断是否已有结论。
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS merged_from  JSONB;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS audited_at   TIMESTAMPTZ;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS audit_result TEXT NOT NULL DEFAULT '';
+-- 待审判重的扫描索引：未合并产物、未审计过的行（对账/进度查询都走它）。
+CREATE INDEX IF NOT EXISTS idx_findings_audit_queue ON findings(task_id, id)
+    WHERE merged_from IS NULL AND audited_at IS NULL;
+
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_findings_task ON findings(task_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_time ON findings(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status, created_at DESC);
--- 「按资产」视图靠 asset_ids @> '[<id>]' 反查发现,没有这个 GIN 索引就是全表扫。
-CREATE INDEX IF NOT EXISTS idx_findings_asset_ids ON findings USING GIN(asset_ids jsonb_path_ops);
+-- 「按组件」视图靠 component_ids @> '[<id>]' 反查发现,没有这个 GIN 索引就是全表扫。
+DO $$
+DECLARE
+    renamed BOOLEAN := false;
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'findings' AND column_name = 'asset_ids')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'findings' AND column_name = 'component_ids') THEN
+        ALTER TABLE findings RENAME COLUMN asset_ids TO component_ids;
+        renamed := true;
+    END IF;
+    -- 老列存的是资产 id，语义已错位，清空避免误挂。
+    -- 必须只在「刚完成 asset_ids → component_ids 改名」的那一次执行：
+    -- schema.sql 每次启动都整份跑，写在外面会把所有漏洞的组件关联每次重启清空。
+    IF renamed THEN
+        UPDATE findings SET component_ids = '[]' WHERE component_ids::text <> '[]';
+    END IF;
+END $$;
+DROP INDEX IF EXISTS idx_findings_asset_ids;
+CREATE INDEX IF NOT EXISTS idx_findings_component_ids ON findings USING GIN(component_ids jsonb_path_ops);
 
 -- 手动复测属于独立会话；结论与原漏洞处置状态分开保存。
 CREATE TABLE IF NOT EXISTS finding_retests (
@@ -1224,6 +1394,42 @@ $$;
 DROP TRIGGER IF EXISTS trg_conversation_retest_delete ON conversations;
 CREATE TRIGGER trg_conversation_retest_delete BEFORE DELETE ON conversations
     FOR EACH ROW EXECUTE FUNCTION stop_deleted_conversation_retest();
+
+-- 复测录屏：文件落在 data/tasks/<task_id>/recordings/<retest_id>/ 下，
+-- 这样任务归档（只搬 tasks/ 目录 + transcripts/expN-*）会把它一起打包，
+-- 恢复后相对路径不变。放在 data/sessions/ 会变成孤儿文件。
+-- path 存任务相对路径，不存绝对路径：归档/恢复/迁移后仍然有效。
+CREATE TABLE IF NOT EXISTS finding_retest_recordings (
+    id BIGSERIAL PRIMARY KEY,
+    retest_id BIGINT NOT NULL REFERENCES finding_retests(id) ON DELETE CASCADE,
+    task_id BIGINT NOT NULL,
+    app TEXT NOT NULL CHECK (app IN ('terminal','chrome')),
+    backend TEXT NOT NULL DEFAULT 'virtual',
+    display TEXT NOT NULL DEFAULT '',
+    tmux_session TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'starting'
+        CHECK (status IN ('starting','recording','stopping','completed','failed','interrupted')),
+    width INT NOT NULL DEFAULT 0,
+    height INT NOT NULL DEFAULT 0,
+    fps INT NOT NULL DEFAULT 15,
+    exec_count INT NOT NULL DEFAULT 0,
+    marks JSONB NOT NULL DEFAULT '[]'::jsonb,
+    sha256 TEXT NOT NULL DEFAULT '',
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ,
+    duration_ms BIGINT NOT NULL DEFAULT 0,
+    size_bytes BIGINT NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_retest_recordings_retest ON finding_retest_recordings(retest_id, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_retest_recordings_active ON finding_retest_recordings(retest_id)
+    WHERE status IN ('starting','recording','stopping');
+
+-- 录屏丢弃：行保留（留 sha256/时长/原因可审计），人侧查询与播放都看不到。
+ALTER TABLE finding_retest_recordings ADD COLUMN IF NOT EXISTS discarded_at TIMESTAMPTZ;
+ALTER TABLE finding_retest_recordings ADD COLUMN IF NOT EXISTS discarded_reason TEXT NOT NULL DEFAULT '';
+
 
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS evidence_version BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_evidence_version BIGINT NOT NULL DEFAULT 0;
@@ -1322,61 +1528,12 @@ ALTER TABLE side_question_sessions ADD COLUMN IF NOT EXISTS memory JSONB NOT NUL
 ALTER TABLE side_question_requests ADD COLUMN IF NOT EXISTS context_info JSONB NOT NULL DEFAULT '{}';
 
 -- =====================================================================
--- 资产拦截规则（全局黑名单）
--- 独立于 §K 命令拦截(intercept_rules)：intercept_rules 匹配工具名/入参文本，
--- 这张表匹配「目标资产」——全等/模糊的域名·IP·URL 以及 CIDR 网段。
--- 仅存规则；具体的匹配/拦截逻辑在别处实现。
--- kind 七种：
---   exact_domain / exact_ip / exact_url  —— 全等匹配
---   fuzzy_domain / fuzzy_ip / fuzzy_url  —— 模糊匹配
---   cidr                                 —— CIDR 网段
+-- 资产拦截（全局 asset_intercept_rules + 任务级 task_intercept_rules）整块下线：
+-- 组件没有域名/IP/URL/CIDR 语义，这套规则再也匹配不到任何对象。
+-- 命令拦截（intercept_rules / 审批）不在此列，照常保留。
 -- =====================================================================
-CREATE TABLE IF NOT EXISTS asset_intercept_rules (
-    id          BIGSERIAL PRIMARY KEY,
-    enabled     BOOLEAN NOT NULL DEFAULT true,
-    kind        TEXT NOT NULL CHECK (kind IN (
-                    'exact_domain', 'exact_ip', 'exact_url',
-                    'fuzzy_domain', 'fuzzy_ip', 'fuzzy_url',
-                    'cidr')),
-    pattern     TEXT NOT NULL,
-    note        TEXT NOT NULL DEFAULT '',
-    builtin     BOOLEAN NOT NULL DEFAULT false,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_asset_intercept_enabled ON asset_intercept_rules(enabled);
-DROP TRIGGER IF EXISTS trg_asset_intercept_rules_upd ON asset_intercept_rules;
-CREATE TRIGGER trg_asset_intercept_rules_upd BEFORE UPDATE ON asset_intercept_rules
-    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-
--- =====================================================================
--- 任务级资产拦截/允许规则
--- 与全局 asset_intercept_rules 同构（kind/pattern/note/enabled），但按 task_id
--- 关联、随任务级联删除；创建任务时录入、任务详情里可编辑。
--- action: 'block'=拦截(禁止测试)  'allow'=允许(白名单)。
--- 执行判定：先按 拦截规则(全局 ∪ 任务block) 匹配，命中即禁止；未命中且该任务存在
--- 启用的 allow 规则时，须命中某条 allow 才放行，否则「不允许测试」。
--- =====================================================================
-CREATE TABLE IF NOT EXISTS task_intercept_rules (
-    id          BIGSERIAL PRIMARY KEY,
-    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    enabled     BOOLEAN NOT NULL DEFAULT true,
-    action      TEXT NOT NULL DEFAULT 'block' CHECK (action IN ('block','allow')),
-    kind        TEXT NOT NULL CHECK (kind IN (
-                    'exact_domain', 'exact_ip', 'exact_url',
-                    'fuzzy_domain', 'fuzzy_ip', 'fuzzy_url',
-                    'cidr')),
-    pattern     TEXT NOT NULL,
-    note        TEXT NOT NULL DEFAULT '',
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_task_intercept_task ON task_intercept_rules(task_id);
--- 补旧库(本会话早前建过该表、无 action 列)：加列(带 IF NOT EXISTS)。
-ALTER TABLE task_intercept_rules ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'block';
-DROP TRIGGER IF EXISTS trg_task_intercept_rules_upd ON task_intercept_rules;
-CREATE TRIGGER trg_task_intercept_rules_upd BEFORE UPDATE ON task_intercept_rules
-    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+DROP TABLE IF EXISTS task_intercept_rules;
+DROP TABLE IF EXISTS asset_intercept_rules;
 
 -- =====================================================================
 -- M. 漏洞 IM 推送
@@ -1700,3 +1857,31 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
     duration_ms BIGINT NOT NULL DEFAULT 0,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+
+-- 反编译导出任务（IDA 无头 + INP 导出每函数 .c），见 IOT-AUDIT-反编译集成方案.md §4。
+-- 每个二进制一个 job；唯一键 (task_id, binary_sha256) 保证重复点击不产生第二个 job，
+-- 内容变了（sha 不同）才是新 job。产物在 data/tasks/<task_id>/decompile/<sha8>/。
+CREATE TABLE IF NOT EXISTS decompile_jobs (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL,
+    -- 触发它的组件，可为空（按路径直导 / 组件事后被删）。刻意不建外键：
+    -- 删组件不该连带删掉已经导出的产物。只用于展示与回跳，不参与路径计算。
+    component_id  BIGINT,
+    binary_path   TEXT NOT NULL,              -- 容器内路径，如 /usr/sbin/jhttpd
+    binary_sha256 TEXT NOT NULL,              -- 真实分析样本的内容哈希
+    abs_path      TEXT NOT NULL,              -- 解析出的宿主机真实文件
+    export_dir    TEXT NOT NULL,              -- 相对 data 根：tasks/<id>/decompile/<sha8>
+    status        TEXT NOT NULL DEFAULT 'pending',  -- pending/running/completed/failed/canceled
+    func_total    INTEGER NOT NULL DEFAULT 0,
+    func_done     INTEGER NOT NULL DEFAULT 0,
+    error         TEXT NOT NULL DEFAULT '',   -- 失败原因摘要一行，全文在 export_dir/idat.log
+    created_by    TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at    TIMESTAMPTZ,
+    finished_at   TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_decompile_jobs_v1 ON decompile_jobs (task_id, binary_sha256);
+CREATE INDEX IF NOT EXISTS idx_decompile_jobs_task ON decompile_jobs (task_id, id DESC);
+-- 队列只捞 pending，跑一个换一个（并发固定 1，IDA 许可与内存都不允许多实例叠加）。
+CREATE INDEX IF NOT EXISTS idx_decompile_jobs_pending ON decompile_jobs (id) WHERE status = 'pending';

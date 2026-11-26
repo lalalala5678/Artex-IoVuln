@@ -17,6 +17,7 @@ import {
   RadioIcon,
   RotateCwIcon,
   ShieldAlertIcon,
+  ShieldCheckIcon,
   SquareIcon,
   Trash2Icon,
   UserIcon,
@@ -54,11 +55,11 @@ import { api, openSSE } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { MOCK } from "@/lib/mock/enabled";
 import { isBtwCommand } from "@/lib/side-questions";
-import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
+import { COMPONENT_STATUS_LABELS, componentTypeLabel } from "@/lib/task-components";
 import type {
   Activity,
   ChatAttachment,
-  IntentAsset,
+  IntentComponent,
   InterceptApprovalRow,
   Session,
   SessionStatus,
@@ -147,6 +148,7 @@ function sessionKeyOf(a: Activity): string {
   if (a.worker === "system" || a.kind === "llm_switch" || a.kind === "llm_failover") return "system";
   if (a.worker === "mainagent") return `main:${a.main_seg ?? 0}`; // one key per conversation segment
   if (a.worker === "planner") return "plan";
+  if (a.worker === "auditor") return "audit"; // 判重 Agent：批次开跑、工具调用、合并/跳过都在这里
   if (a.intent_id) return `intent:${a.intent_id}`;
   return "unknown";
 }
@@ -241,6 +243,7 @@ const roleMeta = (ui: UITranslate) =>
   ({
     mainagent: { label: ui("screen.565311dc5e56ac"), icon: UserIcon },
     planner: { label: ui("screen.acd72a15e06e97"), icon: BrainIcon },
+    auditor: { label: ui("screen.cd108011b7bd7c"), icon: ShieldCheckIcon },
     worker: { label: "Workers", icon: RadioIcon },
     system: { label: ui("screen.dd0bee3359fe82"), icon: HistoryIcon },
   }) as const;
@@ -280,6 +283,19 @@ const PLANNER_SESSION = (ui: UITranslate): Session => ({
   last_activity: "",
 });
 
+// 判重 Agent 也是固定 UI 会话：它的活动是 worker="auditor" 的那批记录
+// （每批开跑留痕、4 个审计工具的调用与返回、合并/判不同结论、跳过与失败）。
+// 只读——批次由引擎调度，人工干预入口在发现页「整任务判重」与漏洞详情「重新判重」。
+const AUDITOR_ID = "s-auditor";
+const AUDITOR_SESSION = (ui: UITranslate): Session => ({
+  id: AUDITOR_ID,
+  role: "auditor",
+  title: ui("screen.3344faeec559c5"),
+  status: "done",
+  live: false,
+  last_activity: "",
+});
+
 // LLM provider switches are task-level audit events rather than agent output. The
 // history endpoint has no "system" filter, so this fixed session is populated by
 // scanning the generic incremental activity endpoint and then tailed by task SSE.
@@ -297,6 +313,7 @@ const SYSTEM_SESSION = (ui: UITranslate): Session => ({
 function keyForSession(s: Session): string {
   if (s.role === "mainagent") return `main:${s.seg ?? 0}`;
   if (s.role === "planner") return "plan";
+  if (s.role === "auditor") return "audit";
   if (s.role === "system") return "system";
   return `intent:${s.intent_id}`;
 }
@@ -445,23 +462,22 @@ function SessionItem({
   );
 }
 
-function truncateWorkerAssetLabel(value: string, maxChars = 30): string {
+function truncateWorkerComponentLabel(value: string, maxChars = 30): string {
   const chars = Array.from(value.trim());
   if (chars.length <= maxChars) return chars.join("");
   return `${chars.slice(0, Math.max(0, maxChars - 1)).join("")}…`;
 }
 
-function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
+function WorkerComponentBadge({ components }: { components: IntentComponent[] }) {
   const { ui } = useUITranslation();
 
-  const displayAssets = assets.filter(
-    (asset) => asset.type === "root_domain" || asset.type === "subdomain" || asset.type === "ip",
-  );
-  if (displayAssets.length === 0) return null;
+  // 只展示「具体组件」这一层；类型分组不占位。
+  const displayComponents = components;
+  if (displayComponents.length === 0) return null;
 
-  const first = displayAssets[0];
-  const firstRawLabel = first.label.trim() || `#${first.asset_id}`;
-  const firstLabel = truncateWorkerAssetLabel(firstRawLabel);
+  const first = displayComponents[0];
+  const firstRawLabel = (first.label || first.component_name || `#${first.component_id}`).trim();
+  const firstLabel = truncateWorkerComponentLabel(firstRawLabel);
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -470,19 +486,22 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
             {ui("screen.e6deb9ffcb73bc")}
             {firstLabel}
           </span>
-          {displayAssets.length > 1 && <span className="shrink-0 tabular-nums">+{displayAssets.length - 1}</span>}
+          {displayComponents.length > 1 && (
+            <span className="shrink-0 tabular-nums">+{displayComponents.length - 1}</span>
+          )}
         </Badge>
       </TooltipTrigger>
       <TooltipContent side="right" align="start" className="max-w-sm">
         <div className="flex flex-col gap-2">
-          {displayAssets.map((asset) => (
-            <div key={`${asset.intent_id}-${asset.asset_id}`} className="min-w-0">
-              <div className="break-all font-mono text-xs">{asset.label.trim() || `#${asset.asset_id}`}</div>
-              <div className="mt-0.5 text-xs text-muted-foreground">
-                {taskAssetTypeLabel(asset.type, ui)} · {taskAssetSourceLabel(asset.source, ui)}
-                {asset.inherited ? ui("screen.d49374e6d050fc", { v0: asset.source_task_id }) : ""}
+          {displayComponents.map((component) => (
+            <div key={`${component.intent_id}-${component.component_id}`} className="min-w-0">
+              <div className="break-all font-mono text-xs">
+                {(component.label || component.component_name || `#${component.component_id}`).trim()}
               </div>
-              <div className="mt-0.5 [overflow-wrap:anywhere] text-xs">{asset.source_summary}</div>
+              <div className="mt-0.5 text-xs text-muted-foreground">
+                {componentTypeLabel(component.type)}
+                {component.status ? ` · ${COMPONENT_STATUS_LABELS[component.status] ?? component.status}` : ""}
+              </div>
             </div>
           ))}
         </div>
@@ -498,7 +517,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
   const [selectedSessionId, setActiveId] = React.useState(MAIN_ID);
   const [linkedSession, setLinkedSession] = React.useState<Session>();
   const hasRequestedSession = React.useRef(false);
-  hasRequestedSession.current = /^(intent:[1-9]\d*|main:\d+|plan)$/.test(requestedSession);
+  hasRequestedSession.current = /^(intent:[1-9]\d*|main:\d+|plan|audit)$/.test(requestedSession);
   React.useEffect(() => {
     let session: Session | undefined;
     if (/^intent:[1-9]\d*$/.test(requestedSession)) {
@@ -516,6 +535,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
       const seg = Number(requestedSession.slice(5));
       session = { ...MAIN_SESSION(liveUI), id: mainSessionId(seg), seg, title: mainSessionTitle(seg, liveUI) };
     } else if (requestedSession === "plan") session = PLANNER_SESSION(liveUI);
+    else if (requestedSession === "audit") session = AUDITOR_SESSION(liveUI);
     setLinkedSession(session);
     if (session) setActiveId(session.id);
   }, [requestedSession, liveUI]);
@@ -561,7 +581,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
   const [store, setStore] = React.useState<SessionStore>({});
   // Worker sessions derived from exploration intents (paged past the old 300 cap).
   const [intents, setIntents] = React.useState<TaskNode[]>([]);
-  const [intentAssets, setIntentAssets] = React.useState<IntentAsset[]>([]);
+  const [intentComponents, setIntentComponents] = React.useState<IntentComponent[]>([]);
   const [olderIntents, setOlderIntents] = React.useState<TaskNode[]>([]);
   const [firstIntentsHasMore, setFirstIntentsHasMore] = React.useState(false);
   const [olderIntentsHasMore, setOlderIntentsHasMore] = React.useState(false);
@@ -599,7 +619,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
   }
 
   // Start a fresh main-agent session: only the segment counter advances — the task's
-  // graph/assets/goal are untouched, so the agent continues over the same task with a
+  // graph/components/goal are untouched, so the agent continues over the same task with a
   // clean context. The old segment stays as read-only history you can switch back to.
   async function createMainSession() {
     if (creatingMain) return;
@@ -920,7 +940,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
   React.useEffect(() => {
     setStore({});
     setIntents([]);
-    setIntentAssets([]);
+    setIntentComponents([]);
     setOlderIntents([]);
     setFirstIntentsHasMore(false);
     setOlderIntentsHasMore(false);
@@ -1097,9 +1117,9 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
     let active = true;
     const load = () =>
       api
-        .taskIntentAssets(taskId)
-        .then((assets) => {
-          if (active) setIntentAssets(assets);
+        .taskIntentComponents(taskId)
+        .then((components) => {
+          if (active) setIntentComponents(components);
         })
         .catch(() => {
           // The next poll retries; Worker controls and transcripts remain available.
@@ -1181,16 +1201,16 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
     for (const n of intents) byId.set(n.id, n); // fresh poll wins over older snapshot
     return [...byId.values()].sort((a, b) => Number(b.id) - Number(a.id));
   }, [intents, olderIntents]);
-  const intentAssetsByID = React.useMemo(() => {
-    const grouped = new Map<string, IntentAsset[]>();
-    for (const asset of intentAssets) {
-      const key = String(asset.intent_id);
+  const intentComponentsByID = React.useMemo(() => {
+    const grouped = new Map<string, IntentComponent[]>();
+    for (const component of intentComponents) {
+      const key = String(component.intent_id);
       const current = grouped.get(key);
-      if (current) current.push(asset);
-      else grouped.set(key, [asset]);
+      if (current) current.push(component);
+      else grouped.set(key, [component]);
     }
     return grouped;
-  }, [intentAssets]);
+  }, [intentComponents]);
 
   const workerSessions = React.useMemo(() => allIntents.map(intentToSession), [allIntents]);
   const intentsHasMore = hasLoadedOlderIntentsPage ? olderIntentsHasMore : firstIntentsHasMore;
@@ -1249,6 +1269,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
   );
   const currentMainKey = mainSessionKey(currentSeg);
   const plannerLive = recentLive("plan");
+  const auditLive = recentLive("audit");
 
   // Which main segment is streaming RIGHT NOW. A main turn is serialized per task, so at
   // most one segment is live. Gate on the real running flag (sending / mainChatRunning)
@@ -1290,21 +1311,29 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
     [mainSegs, liveMainSeg, ui],
   );
 
+  // 判重 Agent 的会话项：只有「最近 5 秒有活动」才显示转圈，其余按已完成展示。
+  const auditorSession = React.useMemo<Session>(
+    () => ({ ...AUDITOR_SESSION(ui), live: auditLive, status: auditLive ? "running" : "done" }),
+    [auditLive, ui],
+  );
+
   const sessions = React.useMemo(() => {
     const items = [
       ...mainSessions,
       { ...PLANNER_SESSION(ui), live: plannerLive },
+      auditorSession,
       ...workerSessions,
       SYSTEM_SESSION(ui),
     ];
     const located = focusSession ?? retainedSession ?? linkedSession;
     if (located && !items.some((s) => s.id === located.id)) items.push(located);
     return items;
-  }, [mainSessions, workerSessions, plannerLive, focusSession, retainedSession, linkedSession, ui]);
+  }, [mainSessions, workerSessions, plannerLive, auditorSession, focusSession, retainedSession, linkedSession, ui]);
 
   const grouped = {
     mainagent: sessions.filter((s) => s.role === "mainagent"),
     planner: sessions.filter((s) => s.role === "planner"),
+    auditor: sessions.filter((s) => s.role === "auditor"),
     worker: sessions.filter((s) => s.role === "worker"),
     system: sessions.filter((s) => s.role === "system"),
   };
@@ -1609,8 +1638,8 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
     return llmResolutions.worker;
   };
   const activeResolution = resolutionForSession(active);
-  const activeAssets =
-    active.role === "worker" && active.intent_id ? intentAssetsByID.get(active.intent_id) : undefined;
+  const activeComponents =
+    active.role === "worker" && active.intent_id ? intentComponentsByID.get(active.intent_id) : undefined;
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -1706,7 +1735,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
             )}
           >
             <div className="flex w-full flex-col gap-3 p-2">
-              {(["mainagent", "planner", "system", "worker"] as const).map((role) => {
+              {(["mainagent", "planner", "auditor", "system", "worker"] as const).map((role) => {
                 const items = grouped[role];
                 if (!items.length) return null;
                 const Meta = roleMeta(ui)[role];
@@ -1838,7 +1867,9 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
                   </TooltipContent>
                 </Tooltip>
               )}
-              {activeAssets && activeAssets.length > 0 && <WorkerAssetBadge assets={activeAssets} />}
+              {activeComponents && activeComponents.length > 0 && (
+                <WorkerComponentBadge components={activeComponents} />
+              )}
               {active.inherited && active.source_task_id && (
                 <Badge variant="outline">
                   {ui("screen.88b75b1fbea969")}

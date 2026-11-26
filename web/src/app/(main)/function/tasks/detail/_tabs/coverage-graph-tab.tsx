@@ -4,16 +4,19 @@ import * as React from "react";
 import type { Graph as G6Graph } from "@antv/g6";
 import {
   AppWindow,
+  Boxes,
   Building2,
   ChevronDown,
   ChevronUp,
   Globe,
   Link2,
   type LucideIcon,
+  Package,
   Radio,
   RefreshCw,
   RotateCcw,
   Server,
+  Terminal,
   Waypoints,
 } from "lucide-react";
 
@@ -22,62 +25,46 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { translateFixedUIText } from "@/i18n/fixed-ui-text";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
-import type { CoverageAssetRef, CoverageAssetRefs, CoverageGraphEdge, CoverageGraphNode } from "@/lib/types";
+import type { CoverageComponentRef, CoverageComponentRefs, CoverageGraphEdge, CoverageGraphNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 // 每个父节点下、同一类型的子节点默认展示的数量；超出折叠，"展示更多"每次再拉这么多。
 const FOLD_LIMIT = 12;
 const FOLD_STEP = 12;
 
-type Kind = CoverageGraphNode["kind"];
-
-type Zone = "internet" | "boundary" | "internal";
-type CoverageViewMode = "asset" | "network";
-
-const zoneMeta = (ui: UITranslate): Record<Zone, { label: string; description: string; className: string }> => ({
-  internet: {
-    label: ui("screen.73218fb0396555"),
-    description: ui("screen.5c302a665d4eac"),
-    className: "bg-sky-50/70 dark:bg-sky-950/20",
-  },
-  boundary: {
-    label: ui("screen.97bfa6d62e7d45"),
-    description: ui("screen.6a1577eec40fce"),
-    className: "bg-amber-50/70 dark:bg-amber-950/15",
-  },
-  internal: {
-    label: ui("screen.a3cb2d0969355e"),
-    description: ui("screen.fe6d6da5ef7a42"),
-    className: "bg-emerald-50/65 dark:bg-emerald-950/15",
-  },
-});
-
-// 新数据优先使用后端基于地址/暴露证据计算出的权威区域；旧数据没有
-// zone 时才使用类型回退，避免公网 endpoint 被类型规则误放到内网。
-function zoneOf(node: CoverageGraphNode): Zone {
-  if (node.zone === "internet" || node.zone === "boundary" || node.zone === "internal") {
-    return node.zone;
-  }
-  if (node.kind === "company" || node.kind === "root_domain" || node.kind === "subdomain" || node.kind === "ip") {
-    return "internet";
-  }
-  if (node.kind === "service") return "boundary";
-  return "internal";
-}
+// kind 是组件类型名（web/mqtt/...）或叶子 "component"。
+type Kind = string;
 
 type KindMeta = { label: string; icon: LucideIcon; iconBg: string; hex: string; size: number };
 
-const kindMeta = (ui: UITranslate): Record<Kind, KindMeta> => ({
-  company: { label: ui("screen.e06ff957ed48e8"), icon: Building2, iconBg: "bg-slate-500", hex: "#64748b", size: 46 },
-  root_domain: { label: ui("screen.bc208f697acff9"), icon: Globe, iconBg: "bg-indigo-500", hex: "#6366f1", size: 38 },
-  subdomain: { label: ui("screen.4b4788120c34db"), icon: Waypoints, iconBg: "bg-blue-500", hex: "#3b82f6", size: 30 },
-  ip: { label: "IP", icon: Server, iconBg: "bg-cyan-600", hex: "#0891b2", size: 28 },
-  service: { label: ui("screen.ec309ab207ef7f"), icon: Radio, iconBg: "bg-amber-500", hex: "#f59e0b", size: 26 },
-  app: { label: "App", icon: AppWindow, iconBg: "bg-fuchsia-500", hex: "#d946ef", size: 26 },
-  endpoint: { label: ui("screen.52fff1680de153"), icon: Link2, iconBg: "bg-rose-500", hex: "#f43f5e", size: 20 },
-});
+// 文案目前是中文字面量：metaOf 统一经 translateFixedUIText 走 ui，目录里补上同名条目后不改这里就能翻译。
+const LEAF_META: KindMeta = { label: "组件", icon: Package, iconBg: "bg-emerald-600", hex: "#059669", size: 26 };
+
+// 分组节点按组件类型着色，跟组件库页的类型语义一致。
+const TYPE_META: Record<string, KindMeta> = {
+  web: { label: "Web 服务", icon: Globe, iconBg: "bg-sky-600", hex: "#0284c7", size: 40 },
+  mqtt: { label: "MQTT", icon: Waypoints, iconBg: "bg-violet-600", hex: "#7c3aed", size: 40 },
+  ros: { label: "ROS", icon: Boxes, iconBg: "bg-indigo-600", hex: "#4f46e5", size: 40 },
+  ssh: { label: "SSH", icon: Terminal, iconBg: "bg-teal-600", hex: "#0d9488", size: 40 },
+  telnet: { label: "Telnet", icon: Terminal, iconBg: "bg-lime-600", hex: "#65a30d", size: 40 },
+  upnp: { label: "UPnP", icon: Radio, iconBg: "bg-cyan-600", hex: "#0891b2", size: 40 },
+  onvif: { label: "ONVIF", icon: AppWindow, iconBg: "bg-fuchsia-600", hex: "#c026d3", size: 40 },
+  rtsp: { label: "RTSP", icon: Link2, iconBg: "bg-rose-600", hex: "#e11d48", size: 40 },
+  ftp: { label: "FTP", icon: Server, iconBg: "bg-amber-600", hex: "#d97706", size: 40 },
+  other: { label: "其它", icon: Building2, iconBg: "bg-slate-600", hex: "#475569", size: 40 },
+};
+
+// metaOf 保证任何 kind 都有兜底，不再出现 undefined.label 的崩溃。
+function metaOf(kind: string, ui: UITranslate): KindMeta {
+  const meta =
+    kind === "component"
+      ? LEAF_META
+      : (TYPE_META[kind] ?? { label: kind, icon: Boxes, iconBg: "bg-slate-500", hex: "#64748b", size: 36 });
+  return { ...meta, label: translateFixedUIText(meta.label, ui) };
+}
 
 // G6 节点图标用平台一致的 lucide 图标：把 lucide 的 SVG 路径（v1.22）渲染成白色描边的
 // data URI，作为节点 iconSrc（白色在实色/灰色底上都清晰）。手写内嵌，避免 react-dom/server
@@ -90,51 +77,13 @@ function svgUri(inner: string, filled = false): string {
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
-const KIND_ICON: Record<Kind, string> = {
-  company: svgUri(
-    '<path d="M10 12h4"/><path d="M10 8h4"/><path d="M14 21v-3a2 2 0 0 0-4 0v3"/><path d="M6 10H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2"/><path d="M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16"/>',
-  ),
-  root_domain: svgUri(
-    '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
-  ),
-  subdomain: svgUri(
-    '<path d="m10.586 5.414-5.172 5.172"/><path d="m18.586 13.414-5.172 5.172"/><path d="M6 12h12"/><circle cx="12" cy="20" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="20" cy="12" r="2"/><circle cx="4" cy="12" r="2"/>',
-  ),
-  ip: svgUri(
-    '<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>',
-  ),
-  service: svgUri(
-    '<path d="M16.247 7.761a6 6 0 0 1 0 8.478"/><path d="M19.075 4.933a10 10 0 0 1 0 14.134"/><path d="M4.925 19.067a10 10 0 0 1 0-14.134"/><path d="M7.753 16.239a6 6 0 0 1 0-8.478"/><circle cx="12" cy="12" r="2"/>',
-  ),
-  app: svgUri(
-    '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/>',
-  ),
-  endpoint: svgUri(
-    '<path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/>',
-  ),
-};
-
-type DatabaseEngine = "mysql" | "sqlserver" | "postgres" | "redis" | "database";
-
-const DATABASE_ICON: Record<DatabaseEngine, string> = {
-  mysql: svgUri('<text x="12" y="15" text-anchor="middle" font-size="8" font-weight="700">MY</text>', true),
-  sqlserver: svgUri('<text x="12" y="15" text-anchor="middle" font-size="7" font-weight="700">MS</text>', true),
-  postgres: svgUri('<text x="12" y="15" text-anchor="middle" font-size="7" font-weight="700">PG</text>', true),
-  redis: svgUri('<text x="12" y="15" text-anchor="middle" font-size="8" font-weight="700">RD</text>', true),
-  database: svgUri(
-    '<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v9c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 10c0 1.7 3.1 3 7 3s7-1.3 7-3"/>',
-  ),
-};
-
-function databaseEngine(node: CoverageGraphNode): DatabaseEngine | null {
-  const raw = `${node.service_type ?? ""} ${node.label} ${node.page_title ?? ""}`.toLowerCase();
-  if (/mysql|mariadb/.test(raw)) return "mysql";
-  if (/sql\s*server|mssql|microsoft sql/.test(raw)) return "sqlserver";
-  if (/postgres|postgresql/.test(raw)) return "postgres";
-  if (/redis/.test(raw)) return "redis";
-  if (/database|数据库|dbms|oracle|mongodb|mongo|clickhouse/.test(raw)) return "database";
-  return null;
-}
+const TYPE_ICON_SVG = svgUri(
+  '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+);
+const LEAF_ICON_SVG = svgUri(
+  '<path d="M16 16h6"/><path d="M19 13v6"/><path d="M21 10V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l2-1.14"/>',
+);
+const KIND_ICON = (kind: string) => (kind === "component" ? LEAF_ICON_SVG : TYPE_ICON_SVG);
 
 const FOLD_ICON = svgUri(
   '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
@@ -164,7 +113,6 @@ function computeVisible(
   nodes: CoverageGraphNode[],
   edges: CoverageGraphEdge[],
   expanded: Map<string, number>,
-  showAllNetworkNodes = false,
 ): { renderNodes: RenderNode[]; renderEdges: CoverageGraphEdge[] } {
   const byKey = new Map(nodes.map((n) => [n.key, n]));
   const parentOf = new Map<string, string>();
@@ -204,9 +152,7 @@ function computeVisible(
     for (const [kind, arr] of groups) {
       arr.sort(sortChildren);
       const groupId = `${parent}::${kind}`;
-      // Network mode should show the complete topology for ordinary task
-      // sizes. Keep folding as a safety valve for very large inventories.
-      const shown = showAllNetworkNodes && arr.length <= 80 ? arr.length : (expanded.get(groupId) ?? FOLD_LIMIT);
+      const shown = expanded.get(groupId) ?? FOLD_LIMIT;
       const visibleChildren = arr.slice(0, shown);
       const hidden = arr.slice(shown);
       for (const c of visibleChildren) {
@@ -259,139 +205,51 @@ function trunc(s: string, n = 26): string {
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 }
 
-// 图里的节点文案：服务不显示完整 URL，只显示 端口·标题·状态码；端点只显示 path。
-// 其余类型沿用后端给的 label。
-function graphLabel(n: CoverageGraphNode, viewMode: CoverageViewMode = "asset", ui: UITranslate): string {
-  if (viewMode === "network") {
-    if (n.kind === "endpoint") {
-      if (n.url) {
-        try {
-          return new URL(n.url).pathname || "/";
-        } catch {
-          /* 非法 URL：回退到资产标签 */
-        }
-      }
-      return n.label || n.domain || n.ip || ui("screen.52fff1680de153");
-    }
-    if (n.kind === "service") {
-      const engine = databaseEngine(n);
-      const host = n.domain || n.ip || n.label;
-      return engine
-        ? `${engine.toUpperCase()} · ${host}${n.port ? `:${n.port}` : ""}`
-        : `${host}${n.port ? `:${n.port}` : ""}`;
-    }
-    return n.label || n.domain || n.ip || n.app_name || kindMeta(ui)[n.kind].label;
-  }
-  if (n.kind === "service") {
-    const parts: string[] = [];
-    if (n.port) parts.push(`:${n.port}`);
-    if (n.page_title) parts.push(n.page_title);
-    if (n.status_code) parts.push(String(n.status_code));
-    return parts.length ? parts.join(" · ") : n.domain || n.ip || n.label;
-  }
-  if (n.kind === "endpoint" && n.url) {
-    try {
-      return new URL(n.url).pathname || "/";
-    } catch {
-      /* 非法 URL：回退到完整 label */
-    }
-  }
+// 图里的节点文案：组件叶子用后端给的 label（组件名 + 版本），
+// 类型分组用 TYPE_META 里的中文名（见 toG6Nodes）。
+function graphLabel(n: CoverageGraphNode): string {
   return n.label;
 }
 
+// 两层结构（类型分组 → 组件）的静态布局，替代力导向：分组按数据顺序排成一行，
+// 每个分组的组件（含折叠节点）自上而下排在该分组正下方，坐标写进 datum 的 style.x/y。
+const GROUP_ROW_Y = 96;
+const FIRST_CHILD_GAP = 104;
+const CHILD_ROW_HEIGHT = 54;
+const COLUMN_WIDTH = 180;
+const COLUMN_X0 = 90;
+
 function toG6Nodes(
   renderNodes: RenderNode[],
+  renderEdges: CoverageGraphEdge[],
   activeKeys: Set<string>,
-  viewMode: CoverageViewMode,
   ui: UITranslate,
 ): G6NodeDatum[] {
-  const buckets: Record<Zone, RenderNode[]> = { internet: [], boundary: [], internal: [] };
-  for (const rn of renderNodes) {
-    buckets[rn.fold ? "boundary" : zoneOf(rn.node)].push(rn);
+  // 边是 child → parent；定位只认每个节点的第一条父边。
+  const parentOf = new Map<string, string>();
+  const childrenOf = new Map<string, string[]>();
+  for (const e of renderEdges) {
+    if (!parentOf.has(e.src)) parentOf.set(e.src, e.dst);
+    const children = childrenOf.get(e.dst);
+    if (children) children.push(e.src);
+    else childrenOf.set(e.dst, [e.src]);
   }
-  const maxRows = Math.max(
-    ...(["internet", "boundary", "internal"] as Zone[]).map((zone) => Math.ceil(buckets[zone].length / 2)),
-    1,
-  );
-  const virtualHeight =
-    viewMode === "network"
-      ? Math.max(760, maxRows * 78 + 120)
-      : Math.max(760, Math.max(buckets.internet.length, buckets.boundary.length, buckets.internal.length, 1) * 42);
   const positions = new Map<string, { x: number; y: number }>();
-  const xByZone: Record<Zone, number> = { internet: 150, boundary: 600, internal: 1050 };
-  const xByAssetKind: Partial<Record<Kind, number>> = {
-    company: 120,
-    root_domain: 180,
-    subdomain: 360,
-    ip: 520,
-    service: 680,
-    app: 680,
-    endpoint: 1000,
+  const yOf = (row: number) => (row === 0 ? GROUP_ROW_Y : GROUP_ROW_Y + FIRST_CHILD_GAP + (row - 1) * CHILD_ROW_HEIGHT);
+  // 深度优先：一个分组占一列，后代自上而下依次占行；返回下一个可用行。
+  const place = (key: string, x: number, row: number): number => {
+    positions.set(key, { x, y: yOf(row) });
+    let next = row + 1;
+    for (const child of childrenOf.get(key) ?? []) {
+      if (!positions.has(child)) next = place(child, x, next);
+    }
+    return next;
   };
-  const placeGrid = (items: RenderNode[], left: number, right: number) => {
-    if (items.length === 0) return;
-    // Keep the layout deterministic while using multiple columns. A wider
-    // graph gets more columns, so large asset groups stop forming a single
-    // unreadable vertical chain.
-    const columns = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(items.length / 1.5))));
-    const rows = Math.ceil(items.length / columns);
-    items.forEach((rn, index) => {
-      const column = index % columns;
-      const row = Math.floor(index / columns);
-      positions.set(rn.key, {
-        x: left + ((column + 1) * (right - left)) / (columns + 1),
-        y: 70 + ((row + 1) * (virtualHeight - 140)) / (rows + 1),
-      });
-    });
-  };
-
-  if (viewMode === "network") {
-    const zoneBounds: Record<Zone, [number, number]> = {
-      internet: [35, 415],
-      boundary: [485, 865],
-      internal: [935, 1315],
-    };
-    for (const zone of Object.keys(buckets) as Zone[]) {
-      const items = [...buckets[zone]].sort((a, b) => {
-        const ak = a.fold ? "fold" : a.kind;
-        const bk = b.fold ? "fold" : b.kind;
-        return ak.localeCompare(bk) || (a.fold ? a.key : a.node.label).localeCompare(b.fold ? b.key : b.node.label);
-      });
-      // Two generous columns keep long host names readable. A single column is
-      // used for short groups so the parent/child relationship remains obvious.
-      if (items.length <= 8) {
-        items.forEach((rn, index) =>
-          positions.set(rn.key, {
-            x: (zoneBounds[zone][0] + zoneBounds[zone][1]) / 2,
-            y: 90 + ((index + 1) * (virtualHeight - 150)) / (items.length + 1),
-          }),
-        );
-      } else {
-        const columns = [zoneBounds[zone][0] + 105, zoneBounds[zone][1] - 105];
-        const rows = Math.ceil(items.length / 2);
-        items.forEach((rn, index) =>
-          positions.set(rn.key, {
-            x: columns[index % 2],
-            y: 90 + ((Math.floor(index / 2) + 1) * (virtualHeight - 150)) / (rows + 1),
-          }),
-        );
-      }
-    }
-  } else {
-    const byKind = new Map<Kind, RenderNode[]>();
-    for (const rn of renderNodes) {
-      const group = byKind.get(rn.kind);
-      if (group) group.push(rn);
-      else byKind.set(rn.kind, [rn]);
-    }
-    for (const [kind, items] of byKind) {
-      const center = xByAssetKind[kind] ?? 600;
-      const width = items.length > 1 ? 180 : 0;
-      placeGrid(items, center - width / 2, center + width / 2);
-    }
-  }
+  const roots = renderNodes.filter((rn) => !parentOf.has(rn.key));
+  for (const [column, rn] of roots.entries()) place(rn.key, COLUMN_X0 + column * COLUMN_WIDTH, 0);
   return renderNodes.map((rn) => {
-    const position = positions.get(rn.key) ?? { x: 600, y: virtualHeight / 2 };
+    const position = positions.get(rn.key) ?? { x: COLUMN_X0, y: GROUP_ROW_Y };
+    const meta = metaOf(rn.kind, ui);
     if (rn.fold) {
       return {
         id: rn.key,
@@ -399,7 +257,7 @@ function toG6Nodes(
         fold: true,
         tested: false,
         inScope: false,
-        lbl: ui("screen.d7e8d0b6e2f07c", { v0: rn.hidden.length, v1: kindMeta(ui)[rn.kind].label }),
+        lbl: ui("screen.d7e8d0b6e2f07c", { v0: rn.hidden.length, v1: meta.label }),
         size: 24,
         active: activeKeys.has(rn.key),
         iconSrc: FOLD_ICON,
@@ -407,33 +265,21 @@ function toG6Nodes(
         ...position,
       };
     }
+    const label = rn.node.kind === "component" ? graphLabel(rn.node) || meta.label : meta.label;
     return {
       id: rn.key,
       kind: rn.kind,
       fold: false,
       tested: rn.node.tested,
       inScope: rn.node.in_scope,
-      lbl: `${rn.node.tested ? "✓ " : ""}${trunc(graphLabel(rn.node, viewMode, ui) || kindMeta(ui)[rn.kind].label, viewMode === "network" ? (rn.kind === "service" ? 22 : 18) : 26)}`,
-      size: kindMeta(ui)[rn.kind].size,
+      lbl: `${rn.node.tested ? "✓ " : ""}${trunc(label)}`,
+      size: meta.size,
       active: activeKeys.has(rn.key),
-      iconSrc:
-        viewMode === "network" && databaseEngine(rn.node)
-          ? DATABASE_ICON[databaseEngine(rn.node) as DatabaseEngine]
-          : KIND_ICON[rn.kind],
+      iconSrc: KIND_ICON(rn.kind),
       style: { x: position.x, y: position.y },
       ...position,
     };
   });
-}
-
-function networkWorldHeight(renderNodes: RenderNode[]): number {
-  const counts: Record<Zone, number> = { internet: 0, boundary: 0, internal: 0 };
-  for (const node of renderNodes) counts[node.fold ? "boundary" : zoneOf(node.node)] += 1;
-  return Math.max(
-    760,
-    Math.max(Math.ceil(counts.internet / 2), Math.ceil(counts.boundary / 2), Math.ceil(counts.internal / 2), 1) * 78 +
-      120,
-  );
 }
 
 // G6 的类型把自定义字段归在 data 下，但官方 force 示例（及运行时）按顶层读 d.<field>。
@@ -444,7 +290,7 @@ const nd = (d: unknown) => d as G6NodeDatum;
 function nodeFill(d: G6NodeDatum, ui: UITranslate): string {
   if (d.fold) return "#f1f5f9";
   if (!d.inScope) return "#e2e8f0";
-  if (d.tested) return kindMeta(ui)[d.kind].hex;
+  if (d.tested) return metaOf(d.kind, ui).hex;
   return "#94a3b8";
 }
 function nodeStroke(d: G6NodeDatum): string {
@@ -455,7 +301,7 @@ function nodeStroke(d: G6NodeDatum): string {
 }
 
 // ---------------------------------------------------------------------------
-// 抽屉：资产节点看详情；折叠节点看隐藏列表 + "展示更多"。
+// 抽屉：组件节点看详情；折叠节点看隐藏列表 + "展示更多"。
 // ---------------------------------------------------------------------------
 function DetailRow({ label, children }: { label: string; children: React.ReactNode }) {
   if (children === undefined || children === null || children === "") return null;
@@ -467,7 +313,7 @@ function DetailRow({ label, children }: { label: string; children: React.ReactNo
   );
 }
 
-function RefList({ title, items }: { title: string; items: CoverageAssetRef[] }) {
+function RefList({ title, items }: { title: string; items: CoverageComponentRef[] }) {
   const { ui } = useUITranslation();
 
   if (items.length === 0) return null;
@@ -512,17 +358,17 @@ function AssetSheet({
 }) {
   const { ui } = useUITranslation();
 
-  const meta = node ? kindMeta(ui)[node.kind] : null;
+  const meta = node ? metaOf(node.kind, ui) : null;
   const Icon = meta?.icon;
   const raw = node ? JSON.stringify(node, null, 2) : "";
-  const [refs, setRefs] = React.useState<CoverageAssetRefs | null>(null);
+  const [refs, setRefs] = React.useState<CoverageComponentRefs | null>(null);
 
   React.useEffect(() => {
     setRefs(null);
-    if (!node?.asset_id) return;
+    if (!node?.component_id) return;
     let cancelled = false;
     api
-      .taskAssetRefs(taskId, node.asset_id)
+      .taskComponentRefs(taskId, node.component_id)
       .then((r) => {
         if (!cancelled) setRefs(r);
       })
@@ -548,7 +394,7 @@ function AssetSheet({
                 <div className="min-w-0">
                   <SheetTitle className="leading-tight">{meta.label}</SheetTitle>
                   <span className="text-muted-foreground truncate font-mono text-xs" title={node.label}>
-                    {node.label}
+                    {node.kind === "component" ? node.label : `${meta.label}分组`}
                   </span>
                 </div>
               </div>
@@ -569,20 +415,8 @@ function AssetSheet({
                       <span className="text-neutral-400">{ui("screen.f4636884c807c5")}</span>
                     )}
                   </DetailRow>
-                  <DetailRow label={ui("screen.222952431147e5")}>{node.domain}</DetailRow>
-                  <DetailRow label={ui("screen.bc208f697acff9")}>{node.root_domain}</DetailRow>
-                  <DetailRow label="IP">{node.ip}</DetailRow>
-                  <DetailRow label={ui("screen.e71ac32b544b0e")}>{node.port ? node.port : undefined}</DetailRow>
-                  <DetailRow label="URL">
-                    {node.url ? <span className="font-mono text-xs break-all">{node.url}</span> : undefined}
-                  </DetailRow>
-                  <DetailRow label={ui("screen.c3405f8c7d9d39")}>{node.page_title}</DetailRow>
-                  <DetailRow label={ui("screen.06f7d73412128f")}>
-                    {node.status_code ? node.status_code : undefined}
-                  </DetailRow>
-                  <DetailRow label="App">{node.app_name}</DetailRow>
-                  <DetailRow label={ui("screen.511bb69c1de1d5")}>
-                    {node.asset_id ? <span className="font-mono text-xs">{node.asset_id}</span> : undefined}
+                  <DetailRow label="组件ID">
+                    {node.component_id ? <span className="font-mono text-xs">{node.component_id}</span> : undefined}
                   </DetailRow>
                 </section>
                 {refs && (refs.intents.length > 0 || refs.facts.length > 0 || refs.findings.length > 0) && (
@@ -620,7 +454,7 @@ function FoldSheet({
 }) {
   const { ui } = useUITranslation();
 
-  const meta = fold ? kindMeta(ui)[fold.kind] : null;
+  const meta = fold ? metaOf(fold.kind, ui) : null;
   const Icon = meta?.icon;
   return (
     <Sheet open={fold !== null} onOpenChange={onOpenChange}>
@@ -685,7 +519,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
     edges: CoverageGraphEdge[];
   } | null>(null);
   const [expanded, setExpanded] = React.useState<Map<string, number>>(new Map());
-  const [selectedAsset, setSelectedAsset] = React.useState<CoverageGraphNode | null>(null);
+  const [selectedComponent, setSelectedComponent] = React.useState<CoverageGraphNode | null>(null);
   const [selectedFoldId, setSelectedFoldId] = React.useState<string | null>(null);
   const [activePath, setActivePath] = React.useState<string[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -693,14 +527,11 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
   const [mappingConversationId, setMappingConversationId] = React.useState<number | null>(null);
   const [networkReportAt, setNetworkReportAt] = React.useState<Date | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = React.useState<Date | null>(null);
-  const [viewMode, setViewMode] = React.useState<CoverageViewMode>("asset");
   const [panelCollapsed, setPanelCollapsed] = React.useState(false);
   const [viewport, setViewport] = React.useState<{ zoom: number; position: [number, number] }>({
     zoom: 1,
     position: [0, 0],
   });
-  const viewModeRef = React.useRef<CoverageViewMode>(viewMode);
-  viewModeRef.current = viewMode;
 
   const containerRef = React.useRef<HTMLDivElement>(null);
   const graphRef = React.useRef<G6Graph | null>(null);
@@ -727,38 +558,28 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
     [isCurrentGraph],
   );
 
-  const resetView = React.useCallback(
-    async (mode: CoverageViewMode = viewModeRef.current) => {
-      setActivePath([]);
-      setSelectedAsset(null);
-      setSelectedFoldId(null);
-      const graph = graphRef.current;
+  const resetView = React.useCallback(async () => {
+    setActivePath([]);
+    setSelectedComponent(null);
+    setSelectedFoldId(null);
+    const graph = graphRef.current;
+    if (!isCurrentGraph(graph)) return;
+    try {
+      await graph.zoomTo(1);
       if (!isCurrentGraph(graph)) return;
-      try {
-        await graph.zoomTo(1);
-        if (!isCurrentGraph(graph)) return;
-        if (mode === "network") {
-          // Network coordinates are already assigned to the three fixed zone
-          // columns. Centering a graph with an empty zone shifts every node into
-          // the next visible column and makes the background regions misleading.
-          await graph.translateTo([0, 0]);
-        } else {
-          await graph.fitCenter();
-        }
-        syncViewport(graph);
-      } catch (err) {
-        if (isCurrentGraph(graph)) console.error("[coverage-graph] reset:", err);
-      }
-    },
-    [isCurrentGraph, syncViewport],
-  );
+      await graph.fitCenter();
+      syncViewport(graph);
+    } catch (err) {
+      if (isCurrentGraph(graph)) console.error("[coverage-graph] reset:", err);
+    }
+  }, [isCurrentGraph, syncViewport]);
 
   const fetchGraph = React.useCallback(() => {
     setLoading(true);
     api
       .taskCoverageGraph(taskId)
       .then((g) => {
-        // 资产覆盖度功能关闭(B1)：仍出图(范围内资产/company 关联依旧可见)，但抹平
+        // 组件覆盖度功能关闭(B1)：仍出图(范围内组件/company 关联依旧可见)，但抹平
         // tested 状态——不显示测试进度、不做已测高亮。
         const nodes = coverageEnabled ? (g.nodes ?? []) : (g.nodes ?? []).map((n) => ({ ...n, tested: false }));
         setData({ nodes, edges: g.edges ?? [] });
@@ -771,6 +592,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
       .finally(() => setLoading(false));
   }, [taskId, coverageEnabled]);
 
+  // 拓扑梳理（RuoJi6）：功能去留待定，代码原样保留；网络视图入口已随网络资产模块移除。
   const remapNetwork = React.useCallback(async () => {
     setMapping(true);
     setNetworkReportAt(null);
@@ -825,7 +647,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
         /* status is best effort; the graph remains usable */
       });
     setActivePath([]);
-    setSelectedAsset(null);
+    setSelectedComponent(null);
     setSelectedFoldId(null);
     return () => {
       cancelled = true;
@@ -835,23 +657,17 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
   const { renderNodes, renderEdges } = React.useMemo(
     () =>
       data
-        ? computeVisible(data.nodes, data.edges, expanded, viewMode === "network")
+        ? computeVisible(data.nodes, data.edges, expanded)
         : { renderNodes: [] as RenderNode[], renderEdges: [] as CoverageGraphEdge[] },
-    [data, expanded, viewMode],
+    [data, expanded],
   );
 
-  const displayNodes = React.useMemo(() => renderNodes, [renderNodes, viewMode]);
+  const displayNodes = React.useMemo(() => renderNodes, [renderNodes]);
   const displayNodeKeys = React.useMemo(() => new Set(displayNodes.map((node) => node.key)), [displayNodes]);
   const displayEdges = React.useMemo(
     () => renderEdges.filter((edge) => displayNodeKeys.has(edge.src) && displayNodeKeys.has(edge.dst)),
     [displayNodeKeys, renderEdges],
   );
-  const worldHeight = React.useMemo(() => networkWorldHeight(displayNodes), [displayNodes]);
-  const zoneCounts = React.useMemo(() => {
-    const counts: Record<Zone, number> = { internet: 0, boundary: 0, internal: 0 };
-    for (const node of displayNodes) counts[node.fold ? "boundary" : zoneOf(node.node)] += 1;
-    return counts;
-  }, [displayNodes]);
 
   // 结构签名：只在可见节点/边集合变化时重建图 + 重跑布局，避免无谓抖动。
   const sig = React.useMemo(
@@ -859,17 +675,17 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
       `${displayNodes
         .map((n) => `${n.key}:${n.fold ? "f" : n.node.tested ? "t" : "u"}`)
         .sort()
-        .join(",")}|${displayEdges.length}|${activePath.join(",")}|${viewMode}|${ui("screen.91610255157661")}`,
-    [activePath, displayEdges, displayNodes, viewMode, ui],
+        .join(",")}|${displayEdges.length}|${activePath.join(",")}|${ui("screen.91610255157661")}`,
+    [activePath, displayEdges, displayNodes, ui],
   );
 
   // 维护 gDataRef + renderMapRef（供事件与图数据应用读取）。
   gDataRef.current = {
-    nodes: toG6Nodes(displayNodes, new Set(activePath), viewMode, ui),
+    nodes: toG6Nodes(displayNodes, displayEdges, new Set(activePath), ui),
     edges: displayEdges.map((e) => ({
-      // The API stores child → parent containment. Topology reads naturally
-      // from internet entry → boundary service → internal asset, so reverse
-      // the visual arrow without changing the source graph or lineage logic.
+      // The API stores child → parent containment (component → type group). The graph reads
+      // top-down from the group to its components, so reverse the visual arrow without
+      // changing the source graph or lineage logic.
       source: e.dst,
       target: e.src,
       active: activePath.includes(e.src) && activePath.includes(e.dst),
@@ -890,15 +706,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
       .then(() => {
         if (!isCurrentGraph(graph)) return;
         const active = gDataRef.current.nodes.filter((node) => node.active).map((node) => node.id);
-        // Keep the zone columns at their assigned coordinates. Centering a
-        // network graph with an empty zone causes the remaining nodes to slide
-        // into the next column, so network mode starts at the fixed origin.
-        const result =
-          active.length > 0
-            ? graph.focusElement(active)
-            : viewModeRef.current === "network"
-              ? graph.translateTo([0, 0])
-              : graph.fitCenter();
+        const result = active.length > 0 ? graph.focusElement(active) : graph.fitCenter();
         return result.then(() => syncViewport(graph));
       })
       .catch((err) => {
@@ -918,12 +726,11 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
         container: containerRef.current,
         autoResize: true,
         // Keep wheel/trackpad zoom within a readable range. Very small zoom
-        // values make labels and the fixed network zones appear to collapse
-        // into a single strip; an upper bound also prevents focusElement from
-        // pushing the selected node underneath the overlay panel.
+        // values make labels appear to collapse into a single strip; an upper
+        // bound also prevents focusElement from pushing the selected node
+        // underneath the overlay panel.
         zoomRange: [0.35, 3],
-        // Asset mode explicitly centers after rendering. Network mode keeps
-        // its fixed world coordinates so the three background zones align.
+        // The graph centers itself after rendering; the canvas stays transparent.
         background: "transparent",
         node: {
           style: {
@@ -936,7 +743,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
             iconWidth: (d: unknown) => Math.max(12, nd(d).size * 0.55),
             iconHeight: (d: unknown) => Math.max(12, nd(d).size * 0.55),
             labelText: (d: unknown) => nd(d).lbl,
-            labelFontSize: () => (viewModeRef.current === "network" ? 9 : 10),
+            labelFontSize: 10,
             labelPlacement: "bottom",
             labelFill: "#475569",
             labelBackground: true,
@@ -952,7 +759,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
             lineWidth: (d: unknown) => ((d as G6EdgeDatum).active ? 2.5 : 1),
             opacity: (d: unknown) =>
               gDataRef.current.edges.some((edge) => edge.active) && !(d as G6EdgeDatum).active ? 0.18 : 1,
-            endArrow: () => viewModeRef.current === "asset",
+            endArrow: true,
           },
         },
         behaviors: ["drag-element", "drag-canvas", "zoom-canvas"],
@@ -970,7 +777,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
           setSelectedFoldId(rn.key);
           return;
         }
-        setSelectedAsset(rn.node);
+        setSelectedComponent(rn.node);
         const parents = new Map<string, string>();
         for (const edge of graphDataRef.current?.edges ?? []) {
           if (!parents.has(edge.src)) parents.set(edge.src, edge.dst);
@@ -1033,50 +840,27 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
     if (selectedFoldId != null && !selectedFold) setSelectedFoldId(null);
   }, [selectedFoldId, selectedFold]);
 
+  const presentKinds = React.useMemo(() => {
+    const set = new Set<string>();
+    let hasLeaf = false;
+    for (const n of data?.nodes ?? []) {
+      if (n.kind === "component") hasLeaf = true;
+      else set.add(n.kind);
+    }
+    const list = Array.from(set);
+    if (hasLeaf) list.push("component");
+    return list;
+  }, [data]);
   const total = data?.nodes.length ?? 0;
   const tested = data?.nodes.filter((n) => n.in_scope && n.tested).length ?? 0;
   const inScope = data?.nodes.filter((n) => n.in_scope).length ?? 0;
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-slate-100/80 dark:bg-slate-950/30">
-      {viewMode === "network" ? (
-        <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
-          <div
-            className="absolute top-0 left-0 grid w-[1350px] grid-cols-3"
-            style={{
-              height: worldHeight,
-              transform: `translate(${viewport.position[0]}px, ${viewport.position[1]}px) scale(${viewport.zoom})`,
-              transformOrigin: "0 0",
-            }}
-          >
-            {(Object.keys(zoneMeta(ui)) as Zone[]).map((zone, index) => (
-              <div
-                key={zone}
-                className={cn(
-                  "relative border-r border-slate-200/80 dark:border-slate-800/80",
-                  zoneMeta(ui)[zone].className,
-                  index === 2 && "border-r-0",
-                )}
-              >
-                <div className="absolute top-3 left-4">
-                  <div className="text-foreground/80 text-sm font-semibold">{zoneMeta(ui)[zone].label}</div>
-                  <div className="text-muted-foreground mt-0.5 text-[11px]">{zoneMeta(ui)[zone].description}</div>
-                </div>
-                {zoneCounts[zone] === 0 && (
-                  <div className="text-muted-foreground/70 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-md border border-dashed border-slate-300/70 px-3 py-2 text-center text-xs dark:border-slate-700/70">
-                    {ui("screen.33f3d352b377f1")}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : (
-        <div className="pointer-events-none absolute top-3 left-4 z-0">
-          <div className="text-foreground/80 text-sm font-semibold">{ui("screen.1b1878ef15e2dd")}</div>
-          <div className="text-muted-foreground mt-0.5 text-[11px]">{ui("screen.e55034530fb968")}</div>
-        </div>
-      )}
+      <div className="pointer-events-none absolute top-3 left-4 z-0">
+        <div className="text-foreground/80 text-sm font-semibold">{ui("screen.1b1878ef15e2dd")}</div>
+        <div className="text-muted-foreground mt-0.5 text-[11px]">{ui("screen.e55034530fb968")}</div>
+      </div>
       <div ref={containerRef} className="relative z-10 h-full w-full pt-12" />
 
       {/* 图例 + 统计 + 刷新（叠加层） */}
@@ -1094,31 +878,18 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
               <Waypoints className="size-4" />
             </span>
             <div className="min-w-0 flex-1">
-              <div className="text-foreground truncate font-medium">
-                {viewMode === "network" ? ui("screen.9e3eb877a14c61") : ui("screen.1b1878ef15e2dd")}
-              </div>
+              <div className="text-foreground truncate font-medium">{ui("screen.1b1878ef15e2dd")}</div>
               <div className="text-muted-foreground truncate text-[11px]">
-                {viewMode === "network"
-                  ? mapping
-                    ? ui("screen.7d68c8ed51849a")
-                    : networkReportAt
-                      ? ui("screen.547357026293fb", {
-                          v0: networkReportAt.toLocaleTimeString(ui("screen.91610255157661"), {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          }),
-                        })
-                      : ui("screen.83d3a366b39275")
-                  : loading
-                    ? ui("screen.acb517b5bd9e43")
-                    : lastSyncedAt
-                      ? ui("screen.3207729eeb3065", {
-                          v0: lastSyncedAt.toLocaleTimeString(ui("screen.91610255157661"), {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          }),
-                        })
-                      : ui("screen.86a58a759bc19b")}
+                {loading
+                  ? ui("screen.acb517b5bd9e43")
+                  : lastSyncedAt
+                    ? ui("screen.3207729eeb3065", {
+                        v0: lastSyncedAt.toLocaleTimeString(ui("screen.91610255157661"), {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        }),
+                      })
+                    : ui("screen.86a58a759bc19b")}
               </div>
             </div>
           </div>
@@ -1161,21 +932,15 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
                 <RotateCcw className="size-3.5" />
                 <span className="hidden sm:inline">{ui("screen.764aba1c4a9d94")}</span>
               </Button>
-              {viewMode === "network" && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-7 gap-1.5 px-2"
-                  onClick={() => void remapNetwork()}
-                  disabled={mapping}
-                  title={ui("screen.90e2a5949e1b31")}
-                >
-                  <RefreshCw className={cn("size-3.5", (loading || mapping) && "animate-spin")} />
-                  <span className="hidden sm:inline">
-                    {mapping ? ui("screen.532fe15e85e681") : ui("screen.158c2f04a57048")}
-                  </span>
-                </Button>
-              )}
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6"
+                onClick={fetchGraph}
+                title={ui("screen.aee88743413144")}
+              >
+                <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+              </Button>
             </div>
           )}
           {panelCollapsed && (
@@ -1193,33 +958,9 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
         </div>
         {!panelCollapsed && (
           <>
-            <div className="bg-muted/60 flex items-center gap-1 rounded-md p-1">
-              <Button
-                variant={viewMode === "asset" ? "secondary" : "ghost"}
-                size="sm"
-                className="h-7 flex-1 px-2 text-xs"
-                onClick={() => {
-                  setViewMode("asset");
-                  void resetView("asset");
-                }}
-              >
-                {ui("screen.1b1878ef15e2dd")}
-              </Button>
-              <Button
-                variant={viewMode === "network" ? "secondary" : "ghost"}
-                size="sm"
-                className="h-7 flex-1 px-2 text-xs"
-                onClick={() => {
-                  setViewMode("network");
-                  void resetView("network");
-                }}
-              >
-                {ui("screen.fb2ecd65358f8d")}
-              </Button>
-            </div>
             <div className="flex flex-wrap gap-x-3 gap-y-1.5">
-              {(Object.keys(kindMeta(ui)) as Kind[]).map((k) => {
-                const m = kindMeta(ui)[k];
+              {presentKinds.map((k) => {
+                const m = metaOf(k, ui);
                 const Icon = m.icon;
                 return (
                   <span key={k} className="text-foreground inline-flex items-center gap-1.5">
@@ -1250,31 +991,14 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
                 {ui("screen.36abf5f859f151")}
               </span>
             </div>
-            {viewMode === "network" && (
-              <div className="border-border/60 flex flex-wrap gap-x-3 gap-y-1.5 border-t pt-2">
-                {(Object.keys(zoneMeta(ui)) as Zone[]).map((zone) => (
-                  <span key={zone} className="text-muted-foreground inline-flex items-center gap-1.5">
-                    <span
-                      className={cn(
-                        "size-2.5 rounded-full",
-                        zone === "internet" && "bg-sky-400",
-                        zone === "boundary" && "bg-amber-400",
-                        zone === "internal" && "bg-emerald-400",
-                      )}
-                    />
-                    {zoneMeta(ui)[zone].label}
-                  </span>
-                ))}
-              </div>
-            )}
             <p className="text-muted-foreground/80 border-border/60 border-t pt-2 leading-relaxed">
-              {viewMode === "network" ? ui("screen.4a19d6737a8f57") : ui("screen.a6f0e728f0e6e7")}
+              {ui("screen.a6f0e728f0e6e7")}
             </p>
           </>
         )}
       </div>
 
-      {selectedAsset && activePath.length > 0 && data && (
+      {selectedComponent && activePath.length > 0 && data && (
         <div className="bg-card/95 pointer-events-auto absolute top-3 right-3 z-20 w-[min(310px,calc(100%-2rem))] rounded-lg border p-3 shadow-sm backdrop-blur">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -1297,18 +1021,12 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
             {[...activePath].reverse().map((key, index, path) => {
               const node = data.nodes.find((item) => item.key === key);
               if (!node) return null;
+              const meta = metaOf(node.kind, ui);
               return (
                 <React.Fragment key={key}>
                   <div className="flex min-w-0 items-center gap-2 rounded-md bg-muted/60 px-2 py-1.5 text-xs">
-                    <span
-                      className={cn(
-                        "size-2 shrink-0 rounded-full",
-                        zoneOf(node) === "internet" && "bg-sky-500",
-                        zoneOf(node) === "boundary" && "bg-amber-500",
-                        zoneOf(node) === "internal" && "bg-emerald-500",
-                      )}
-                    />
-                    <span className="text-muted-foreground shrink-0">{zoneMeta(ui)[zoneOf(node)].label}</span>
+                    <span className={cn("size-2 shrink-0 rounded-full", meta.iconBg)} />
+                    <span className="shrink-0 text-muted-foreground">{meta.label}</span>
                     <span className="min-w-0 flex-1 truncate font-mono" title={node.label}>
                       {node.label}
                     </span>
@@ -1321,14 +1039,14 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
         </div>
       )}
 
-      <AssetSheet node={selectedAsset} taskId={taskId} onOpenChange={(o) => !o && setSelectedAsset(null)} />
+      <AssetSheet node={selectedComponent} taskId={taskId} onOpenChange={(o) => !o && setSelectedComponent(null)} />
       <FoldSheet
         fold={selectedFold}
         onOpenChange={(o) => !o && setSelectedFoldId(null)}
         onShowMore={showMore}
         onPick={(n) => {
           setSelectedFoldId(null);
-          setSelectedAsset(n);
+          setSelectedComponent(n);
         }}
       />
     </div>

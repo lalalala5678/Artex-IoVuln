@@ -38,7 +38,7 @@ func TestCreateCompanyRejectsNormalizedDuplicateWithoutChangingScope(t *testing.
 	if err != nil {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { m.Close() })
 
 	stamp := time.Now().UnixNano()
 	name := fmt.Sprintf("HTTP Strict Company %d", stamp)
@@ -78,7 +78,7 @@ func TestDeleteCompanyRefreshesLiveTaskCompanyIDs(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { m.Close() })
 
 	companyID, _, err := m.pg.Companies().UpsertCompany(
 		fmt.Sprintf("Delete Company DTO %d", time.Now().UnixNano()), "",
@@ -119,7 +119,7 @@ func TestCompanyScopeHTTPErrorClassificationAndBounds(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { m.Close() })
 	s := &Server{m: m}
 
 	t.Run("missing company is 404", func(t *testing.T) {
@@ -188,17 +188,17 @@ func TestCompanyScopeHTTPErrorClassificationAndBounds(t *testing.T) {
 	})
 }
 
-func TestListAssetsClassifiesValidationAndDatabaseErrors(t *testing.T) {
+func TestListComponentsClassifiesValidationAndDatabaseErrors(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { m.Close() })
 	s := &Server{m: m}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/assets?dsl=(", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/components?dsl=(", nil)
 	rec := httptest.NewRecorder()
-	s.listAssets(rec, req)
+	s.listComponents(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid DSL status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -206,9 +206,9 @@ func TestListAssetsClassifiesValidationAndDatabaseErrors(t *testing.T) {
 	if err := m.pg.Close(); err != nil {
 		t.Fatal(err)
 	}
-	req = httptest.NewRequest(http.MethodGet, "/api/assets?type=root_domain", nil)
+	req = httptest.NewRequest(http.MethodGet, "/api/components?type=root_domain", nil)
 	rec = httptest.NewRecorder()
-	s.listAssets(rec, req)
+	s.listComponents(rec, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("database failure status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -219,7 +219,7 @@ func TestDeleteCompanyRejectsBadJSONAndReportsMissing(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { m.Close() })
 	s := &Server{m: m}
 
 	companyID, _, err := m.pg.Companies().UpsertCompany(
@@ -230,7 +230,7 @@ func TestDeleteCompanyRejectsBadJSONAndReportsMissing(t *testing.T) {
 	}
 	defer func() { _ = m.pg.Companies().DeleteCompany(companyID) }()
 
-	for _, body := range []string{`{"delete_assets":`, `{}` + `{}`} {
+	for _, body := range []string{`{"delete_components":`, `{}` + `{}`} {
 		req := httptest.NewRequest(http.MethodDelete, "/api/companies/1", strings.NewReader(body))
 		req.SetPathValue("id", i64s(companyID))
 		rec := httptest.NewRecorder()
@@ -258,7 +258,7 @@ func TestCompanyScopeSystemFailureIsHTTP500(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { m.Close() })
 	s := &Server{m: m}
 	if err := m.pg.Close(); err != nil {
 		t.Fatal(err)

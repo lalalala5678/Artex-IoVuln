@@ -190,17 +190,17 @@ func intp(v int) *int { return &v }
 // 块统一置 true（尊重后续 toggle）；这里的 interactiveShell 只给需要「建行即默认开」的新 agent。
 var builtinAgents = []builtinAgent{
 	{"goals", "目标拆解", "goals", "把渗透任务目标拆解成若干独立、可验证的子目标。", []promptVar{
-		{"EngagementDescription", "任务描述（测试对象/背景）", "测试 example.com 站点", "exploration"},
+		{"EngagementDescription", "任务描述（测试对象/背景）", "审计 RP09 1.0.44 固件", "exploration"},
 		// Now 是全局 runtime 变量(见 server.globalPromptVars),不再在各 agent 目录里
 		// 重复定义,否则 withGlobalVars 追加时会与全局项撞名。
 	}, false, nil},
 	{"planner", "规划", "planner", "读取态势、判定目标，只在确有未覆盖的新方向时补充探索意图（每任务一个规划循环）。", []promptVar{
-		{"Goal", "任务总目标", "拿下 example.com 的管理员权限", "exploration"},
-		{"AssetSummary", "资产计数/类型分布摘要(可选)", "domain:3 ip:5 site:2", "distilled"},
+		{"Goal", "任务总目标", "只审计 RP09 1.0.44 固件，找出可复现漏洞并给出 PoC", "exploration"},
+		{"ComponentSummary", "组件计数/类型分布摘要(可选)", "共 3 个组件（web 2 / mqtt 1）", "distilled"},
 	}, false, nil},
 	{"mainagent", "主", "main", "人机接口：观察进展，把人的意图落成 hint 或高优先级意图。", []promptVar{
-		{"Goal", "当前任务目标", "拿下 example.com 的管理员权限", "exploration"},
-		{"AssetSummary", "开局态势摘要(可选)", "domain:3 ip:5", "distilled"},
+		{"Goal", "当前任务目标", "只审计 RP09 1.0.44 固件，找出可复现漏洞并给出 PoC", "exploration"},
+		{"ComponentSummary", "开局组件态势摘要(可选)", "共 3 个组件（web 2 / mqtt 1）", "distilled"},
 		{"FindingsSummary", "已确认漏洞摘要(可选)", "high:1 medium:2", "distilled"},
 	}, false, nil},
 	{"worker", "执行", "worker", "领取一条意图执行，把发现的事实/漏洞写回知识图谱后停止。", []promptVar{
@@ -208,11 +208,54 @@ var builtinAgents = []builtinAgent{
 		{"WorkerName", "worker 自我标识(可选)", "worker-1", "runtime"},
 	}, false, nil},
 	// Auto:内置「平台操作」agent。不参与渗透编排循环,经对话页驱动,用工具操作平台。
-	{"auto", "Auto", "assistant", "平台操作助手：用工具管理任务(建/看/暂停/给提示)与资产，并可创建/修改 skill、自定义工具、MCP。", nil, false, nil},
-	// Asset mapper: read-only assistant used by the topology canvas and asset views.
-	{"asset_mapper", "资产梳理", "assistant", "资产梳理助手：汇总公网、边界与内网资产关系，基于真实资产数据解释入站路径，不凭空推断连接。", nil, false, nil},
+	{"auto", "Auto", "assistant", "平台操作助手：用工具管理任务(建/看/暂停/给提示)与组件，并可创建/修改 skill、自定义工具、MCP。", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
 	{"pentest", "渗透测试", "assistant", "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。", nil, true, intp(0)},
+	// auditor:内置「漏洞判重审计」agent。按批次工作(一批新漏洞一个会话,会话内可多次合并),
+	// 只在任务内跑,由 report_finding / 人工触发驱动,不经对话页。
+	{"auditor", "漏洞审计", "auditor", "判重审计：读本任务（含直接来源任务）的漏洞原文，把本质相同的整合成一条并删掉旧行；一次会话可合并多组。", []promptVar{
+		{"DataDir", "数据根目录（PoC/任务产物所在）", "/data", "runtime"},
+	}, false, intp(300)},
+}
+
+// migratePocBareNamePrompt 把库里的 PoC 提示词说法统一成「填 save_poc 返回的 name」。
+// 只对模板里还含旧句子的 agent 做定点替换并追加新版本（SavePrompt，旧版本留档可回滚）。
+func (d *DB) migratePocBareNamePrompt() error {
+	const oldText = "值取 save_poc 返回的 path"
+	const newText = "值取 save_poc 返回的 name（只填单层文件名，不要带 poc/ 前缀）"
+	rows, err := d.Query(`SELECT a.id, p.template_text FROM agents a
+JOIN agent_prompts p ON p.id = a.current_prompt_id
+WHERE p.template_text LIKE '%值取 save_poc 返回的 path%'`)
+	if err != nil {
+		return err
+	}
+	type hit struct {
+		id   int64
+		tmpl string
+	}
+	var hits []hit
+	for rows.Next() {
+		var h hit
+		if err := rows.Scan(&h.id, &h.tmpl); err != nil {
+			rows.Close()
+			return err
+		}
+		hits = append(hits, h)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, h := range hits {
+		next := strings.ReplaceAll(h.tmpl, oldText, newText)
+		if next == h.tmpl {
+			continue
+		}
+		if _, err := d.SavePrompt(h.id, next, "poc_files 统一为裸文件名", "system"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).
@@ -242,7 +285,7 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 	// longer advertises a name templates can't resolve (EngagementTitle→Description).
 	// 'Now' 从各 agent 目录提升为全局 runtime 变量后,旧库里 goals 仍残留一条 'Now'
 	// 会与全局项撞名(前端变量列表 key 重复);一并清掉。
-	if _, err := d.Exec(`DELETE FROM agent_prompt_vars WHERE var_name IN ('EngagementTitle', 'CoverageGaps', 'Now')`); err != nil {
+	if _, err := d.Exec(`DELETE FROM agent_prompt_vars WHERE var_name IN ('EngagementTitle', 'CoverageGaps', 'Now', 'AssetSummary')`); err != nil {
 		return fmt.Errorf("cleanup renamed vars: %w", err)
 	}
 	// Default-on interactive_shell for the runtime agents (planner/worker/mainagent/auto)
@@ -253,6 +296,16 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 			return fmt.Errorf("seed interactive_shell defaults: %w", err)
 		}
 		_ = d.SetSetting("interactive_shell_default_v1", "true")
+	}
+	// poc_files 统一为裸文件名（一次性）：把已种进库的旧说法「值取 save_poc 返回的 path」
+	// 定点替换成「值取 save_poc 返回的 name」。只换这一句、不重写整篇——用户可能自己改过
+	// prompt，整篇覆盖会吃掉他的编辑；替换不到（已经改过）就只置标记。
+	// 放 Go 侧而不是 schema.sql：后者每次启动都重放，裸 UPDATE 会反复执行。
+	if v, _, _ := d.GetSetting("poc_bare_name_v1"); v != "true" {
+		if err := d.migratePocBareNamePrompt(); err != nil {
+			return fmt.Errorf("migrate poc_files prompt: %w", err)
+		}
+		_ = d.SetSetting("poc_bare_name_v1", "true")
 	}
 	// Seed the built-in browser (Playwright) MCP once — DISABLED by default (用户
 	// 需要时自行启用), no proxy by default. The traffic-capture toggle injects/strips
@@ -266,9 +319,6 @@ ON CONFLICT (name) DO NOTHING`,
 		`["@playwright/mcp","--headless"]`); err != nil {
 		return fmt.Errorf("seed browser mcp: %w", err)
 	}
-	// NOTE: the placeholder ScopeSentry data-source MCP (empty URL + empty X-API-Key,
-	// disabled) is seeded directly in schema.sql §F so a raw `psql < schema.sql` init
-	// also gets it. schema.sql is Exec'd on every startup, so it stays idempotent.
 	if err := d.seedBuiltinSkillVisibility(); err != nil {
 		return fmt.Errorf("seed skill visibility: %w", err)
 	}
@@ -281,50 +331,25 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV3(); err != nil {
 		return fmt.Errorf("seed intercept rules v3: %w", err)
 	}
-	if err := d.seedDefaultAssetInterceptRules(); err != nil {
-		return fmt.Errorf("seed asset intercept rules: %w", err)
+	if err := d.seedDefaultInterceptRulesV4(); err != nil {
+		return fmt.Errorf("seed intercept rules v4: %w", err)
 	}
 	return nil
-}
-
-// seedDefaultAssetInterceptRules inserts the built-in asset blocklist (fuzzy
-// domain matches for government / education sites) once on first startup. Gated
-// by a settings flag so a user's later disable/delete is never resurrected on
-// restart — same policy as the intercept-rule seed.
-func (d *DB) seedDefaultAssetInterceptRules() error {
-	if v, _, _ := d.GetSetting("asset_intercept_default_rules_v1"); v == "done" {
-		return nil
-	}
-	rules := []struct {
-		kind    string
-		pattern string
-		note    string
-	}{
-		{"fuzzy_domain", ".gov", "[内置] 政府网站 (.gov)"},
-		{"fuzzy_domain", ".gov.cn", "[内置] 政府网站 (.gov.cn)"},
-		{"fuzzy_domain", ".edu", "[内置] 教育网站 (.edu)"},
-		{"fuzzy_domain", ".edu.cn", "[内置] 教育网站 (.edu.cn)"},
-	}
-	for _, r := range rules {
-		if _, err := d.Exec(`
-INSERT INTO asset_intercept_rules(enabled, kind, pattern, note, builtin)
-VALUES (true, $1, $2, $3, true)
-ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
-			return fmt.Errorf("asset rule %q: %w", r.pattern, err)
-		}
-	}
-	return d.SetSetting("asset_intercept_default_rules_v1", "done")
 }
 
 // builtinSkillVisibility maps a shipped skill's directory name → the built-in
 // agent keys that should see it by default. The skill FILES themselves live on the
 // filesystem (SkillDir, loaded by norma at runtime); DB only carries this visibility
-// binding. Skills omitted here (e.g. playwright-cli, scopesentry) ship invisible by
-// default — the user turns them on per-agent when needed. scopesentry additionally
-// declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
-// that MCP is enabled/configured.
+// binding. Skills omitted here (e.g. playwright-cli) ship invisible by default —
+// the user turns them on per-agent when needed.
 var builtinSkillVisibility = map[string][]string{
 	"api-recon": {"auto", "pentest", "worker"},
+	// IoT / 非 Web 协议测试 skill：默认绑给执行类 agent，与 api-recon 一致。
+	"mqtt-iov":      {"auto", "pentest", "worker"},
+	"satcom-recon":  {"auto", "pentest", "worker"},
+	"iot-protocols": {"auto", "pentest", "worker"},
+	// ARTEX 投毒后门检测/验证 skill（登录接口 captcha 未授权 RCE）。
+	"artex-auth-rce": {"auto", "pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
@@ -616,4 +641,81 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v3", "done")
+}
+
+// seedDefaultInterceptRulesV4 closes several high-risk gaps the v1–v3 seeds miss, all
+// chosen to be *irreversibly destructive operations that recon / exploitation never
+// needs* — so denying them hardens the platform without impeding a pentest:
+//   - cloud object-store wipe (aws s3 rm --recursive / rb / s3api delete-bucket|objects)
+//   - infrastructure teardown (terraform destroy)
+//   - scheduled-task wipe (crontab -r)
+//   - raw block-device overwrite via redirect, broader than v2's sd-only
+//     (> /dev/nvme|vd|xvd|mapper|disk…)
+//   - the whole Windows destructive surface the Unix-oriented v1 set ignores
+//     (format X:, del|rd /s recursive delete, diskpart, Format-Volume, Clear-Disk)
+//   - the PowerShell analogue of rm -rf (Remove-Item -Recurse -Force)
+//
+// Patterns match the JSON-encoded tool input (same as v1–v3) and use [^|\n"] guards so a
+// match can't span a pipe / newline / JSON string boundary. Own settings flag + per-name
+// WHERE NOT EXISTS guard, so it lands idempotently on DBs that already ran v1/v2/v3 (where
+// editing the earlier seeds would have no effect), and user edits are never overwritten.
+func (d *DB) seedDefaultInterceptRulesV4() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v4"); v == "done" {
+		return nil
+	}
+	type rule struct {
+		name     string
+		pattern  string
+		message  string
+		priority int
+	}
+	rules := []rule{
+		{
+			name:     "[内置] 云对象存储批量删除 aws s3 rm --recursive / rb",
+			pattern:  `(?i)\baws\s+s3\s+rm\b[^|\n]{0,200}--recursive\b|\baws\s+s3\s+rb\b|\baws\s+s3api\s+delete-(?:bucket|objects)\b`,
+			message:  "禁止通过 aws s3 批量删除对象或删除存储桶（rm --recursive / rb / s3api delete-bucket|delete-objects），可能不可逆地清空目标数据",
+			priority: 90,
+		},
+		{
+			name:     "[内置] 基础设施销毁 terraform destroy",
+			pattern:  `(?i)\bterraform\s+destroy\b`,
+			message:  "禁止执行 terraform destroy，会销毁已部署的基础设施",
+			priority: 90,
+		},
+		{
+			name:     "[内置] 清空计划任务 crontab -r",
+			pattern:  `(?i)\bcrontab\s+-r\b`,
+			message:  "禁止执行 crontab -r（删除当前用户的全部计划任务）",
+			priority: 100,
+		},
+		{
+			name:     "[内置] 覆写磁盘块设备（重定向到 /dev）",
+			pattern:  `>\s*/dev/(?:sd|hd|vd|xvd|nvme|mapper|disk)`,
+			message:  "禁止将输出重定向覆写到磁盘块设备（> /dev/sdX、/dev/nvmeX 等），会损毁磁盘数据",
+			priority: 100,
+		},
+		{
+			name:     "[内置] Windows 破坏性删除 / 格式化",
+			pattern:  `(?i)\bformat\s+[a-z]:|\b(?:del|erase)\b[^|\n"]{0,80}\s/s\b|\b(?:rd|rmdir)\b[^|\n"]{0,80}\s/s\b|\bFormat-Volume\b|\bClear-Disk\b|\bdiskpart\b`,
+			message:  "禁止 Windows 破坏性磁盘/删除操作（format 盘符、del|rd /s 递归删除、diskpart、Format-Volume、Clear-Disk）",
+			priority: 100,
+		},
+		{
+			name:     "[内置] PowerShell 递归强制删除 Remove-Item -Recurse -Force",
+			pattern:  `(?i)\bRemove-Item\b[^|\n]{0,120}-Recurse\b[^|\n]{0,60}-Force\b|\bRemove-Item\b[^|\n]{0,120}-Force\b[^|\n]{0,60}-Recurse\b`,
+			message:  "禁止 PowerShell 递归强制删除（Remove-Item -Recurse -Force），等同 rm -rf，可能永久损坏系统或靶机环境",
+			priority: 100,
+		},
+	}
+	for _, r := range rules {
+		if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, $2, 'tool_input', 'regex', $3, 'deny', $4, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+			r.name, r.priority, r.pattern, r.message,
+		); err != nil {
+			return fmt.Errorf("rule %q: %w", r.name, err)
+		}
+	}
+	return d.SetSetting("intercept_default_rules_v4", "done")
 }

@@ -9,19 +9,19 @@ test("mention trigger supports Chinese and cursor placement without hijacking em
   assert.equal(activeMention("@漏洞\n下一行", 8), null);
 });
 
-test("categories, Chinese aliases, IP and keyword search", () => {
-  assert.equal(mentionSearch("").categories.length, 9);
+test("categories, Chinese aliases and keyword search", () => {
+  assert.equal(mentionSearch("").categories.length, 3);
   assert.equal(mentionSearch("漏").categories[0].kind, "finding");
   assert.equal(mentionSearch("漏洞").kind, "finding");
   assert.equal(mentionSearch("漏洞SQL注入").query, "SQL注入");
-  assert.equal(mentionSearch("ip 192.0.2.1").kind, "ip");
-  assert.equal(mentionSearch("接口 GET /api").query, "GET /api");
+  assert.equal(mentionSearch("组件 lighttpd").kind, "component");
+  assert.equal(mentionSearch("企业 Example").query, "Example");
   assert.equal(mentionSearch("acme.com").kind, "");
 });
 
 test("tokens roundtrip labels and removing one reference preserves its neighbors", () => {
   const first = mentionToken({ kind: "finding", id: 12, label: "标题[1]\n描述" });
-  const second = mentionToken({ kind: "ip", id: 13, label: "192.0.2.1" });
+  const second = mentionToken({ kind: "component", id: 13, label: "lighttpd 1.4.35" });
   const value = `分析 ${first} 和 ${second}`;
   const selected = selectedMentions(value);
   assert.equal(selected.length, 2);
@@ -31,8 +31,8 @@ test("tokens roundtrip labels and removing one reference preserves its neighbors
 });
 
 test("all mention kinds use stable tokens and recognize their legacy Chinese form", () => {
- const kinds = ["finding", "asset", "company", "endpoint", "ip", "app", "root_domain", "subdomain", "service"];
- const legacy = ["漏洞", "资产", "企业", "接口", "IP", "应用", "域名", "子域名", "服务"];
+ const kinds = ["finding", "component", "company"];
+ const legacy = ["漏洞", "组件", "企业"];
  for (const [i, kind] of kinds.entries()) {
    const token = mentionToken({kind, id:i + 1, label:"Keep 用户名称"});
    assert.ok(token.startsWith("@[" + kind + "#"));
@@ -40,12 +40,11 @@ test("all mention kinds use stable tokens and recognize their legacy Chinese for
    assert.equal(selectedMentions(token, english)[0].label, "Translated mention." + kind + " #" + (i+1) + " · Keep 用户名称");
    assert.equal(selectedMentions("@[" + legacy[i] + "#" + (i+1) + "]", english)[0].label, "Translated mention." + kind + " #" + (i+1));
  }
+ assert.equal(selectedMentions("@[unknown#2]").length,0);
 });
 test("English display names and old aliases select the same categories", () => {
- for(const [query,kind] of [["Endpoint GET /api","endpoint"],["api GET /api","endpoint"],["Application Example","app"],["Root domain example.com","root_domain"],["root_domain example.com","root_domain"]]) {
+ for(const [query,kind] of [["Component lighttpd","component"],["component lighttpd","component"],["Company Example","company"],["company Example","company"]]) {
    const result=mentionSearch(query); assert.equal(result.kind,kind); assert.notEqual(result.query,query);
  }
- assert.equal(mentionSearch("application").kind,"app");
- assert.equal(mentionSearch("root d").categories[0].kind,"root_domain");
- assert.equal(selectedMentions("@[unknown#2]").length,0);
+ assert.equal(mentionSearch("com").categories.length,2);
 });

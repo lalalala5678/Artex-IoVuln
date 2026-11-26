@@ -79,6 +79,7 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolUpdateFindingReport(),
 		s.toolGetFindingTraffic(),
 		s.toolBindFindingTraffic(),
+		s.toolRequestFindingAudit(),
 	}, s.findingCaseTools()...)
 }
 
@@ -164,8 +165,8 @@ func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick fu
 	delete(m, "task_id")
 	inner, _ := json.Marshal(m)
 	tsx := agent.NewToolSet(t.Store, "orchestrator")
-	if s.m.Assets() != nil {
-		tsx.SetAssetStore(s.m.Assets(), s.m.Assets().Companies())
+	if s.m.Components() != nil {
+		tsx.SetComponentStore(s.m.Components(), s.m.Components().Companies())
 	}
 	tsx.SetNotify(t.Notify)         // 通用唤醒（无专用回调的写操作走它；读工具为 no-op）
 	tsx.SetNotifyHint(t.NotifyHint) // add_hint → 记一条「人新增了 N 条战略提示：…」触发并唤醒 planner
@@ -237,7 +238,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"description":            strParam("任务描述(简短标题)"),
 			"goal":                   strParam("任务目标(要达成什么)"),
 			"parent_ref":             strParam("可选：父任务 id(做父子关联)"),
-			"source_task_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": fmt.Sprintf("可选：只读继承的来源任务 id 列表(最多 %d 个)。子任务可只读引用这些任务已探明的资产/结论作为起点；与 parent_ref 的纯父子指针不同，这是内容继承。", db.MaxTaskSourceCount)},
+			"source_task_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": fmt.Sprintf("可选：只读继承的来源任务 id 列表(最多 %d 个)。子任务可只读引用这些任务已探明的组件/结论作为起点；与 parent_ref 的纯父子指针不同，这是内容继承。", db.MaxTaskSourceCount)},
 			"llm_profile_id":         map[string]any{"type": "integer", "description": "可选：指定本子任务 planner/worker 用的 LLM 配置 id(见 list_llm_profiles)；留空则继承父任务、再回退全局激活配置"},
 			"no_result_seconds":      map[string]any{"type": "integer", "description": "可选：累计实际运行这些秒后仅检查一次，不足达标漏洞数时停止。0=关闭，正数最低60秒；暂停和排队不计时"},
 			"no_result_min_findings": map[string]any{"type": "integer", "description": "无成果止损最少独立漏洞数，默认1；误报不计"},
@@ -380,7 +381,7 @@ func (s *Server) toolPauseTask() actool.CoreTool {
 }
 
 func (s *Server) toolGetTaskGraph() actool.CoreTool {
-	return roTool("get_task_graph", "读指定任务的探索图总览(同 graph_overview：资产计数/frontier/发现/覆盖等)，用 task_id 指定任务。",
+	return roTool("get_task_graph", "读指定任务的探索图总览(同 graph_overview：组件计数/frontier/发现/覆盖等)，用 task_id 指定任务。",
 		objSchema(map[string]any{"task_id": strParam("任务 id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			return s.delegateToTask(ctx, in, (*agent.ToolSet).GraphOverviewTool)
@@ -399,11 +400,11 @@ func (s *Server) toolAddHint() actool.CoreTool {
 	return wrTool("add_task_hint", "给指定任务注入战略提示(该任务的 planner 下轮生成意图时会读到)。\n"+
 		"★优先批量：多条提示放进 hints 数组一次提交（返回 ids 数组，与 hints 等长同序，失败项 id=0）；单条则省略 hints 直接给顶层 text。",
 		objSchema(map[string]any{
-			"task_id":      strParam("任务 id"),
-			"hints":        map[string]any{"type": "array", "description": "【优先用这个】提示数组，每个元素字段同顶层（text/asset_ids/traffic_refs）。", "items": objSchema(map[string]any{"text": strParam("提示内容"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "traffic_refs": agent.HintTrafficSchema()})},
-			"text":         strParam("[单条] 提示内容"),
-			"traffic_refs": agent.HintTrafficSchema(),
-			"asset_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "锚定的资产 id（可选，0/1/多个；该任务内的资产 id）"},
+			"task_id":       strParam("任务 id"),
+			"hints":         map[string]any{"type": "array", "description": "【优先用这个】提示数组，每个元素字段同顶层（text/component_ids/traffic_refs）。", "items": objSchema(map[string]any{"text": strParam("提示内容"), "component_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "traffic_refs": agent.HintTrafficSchema()})},
+			"text":          strParam("[单条] 提示内容"),
+			"traffic_refs":  agent.HintTrafficSchema(),
+			"component_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "锚定的组件 id（可选，0/1/多个；该任务内的组件 id）"},
 		}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			return s.delegateToTask(ctx, in, (*agent.ToolSet).AddHintTool)
@@ -444,7 +445,7 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 		"读指定任务里某个探索图节点的完整内容(发现/事实/意图/目标：摘要 + 详情/证据/PoC)。id 为探索节点 id(如 report_finding 返回、或 list_task_findings 里的 id)。写漏洞报告前用它取该漏洞的完整证据。",
 		objSchema(map[string]any{
 			"task_id": strParam("任务 id"),
-			"id":      map[string]any{"type": "integer", "description": "探索图节点 id(非资产 id)"},
+			"id":      map[string]any{"type": "integer", "description": "探索图节点 id(非组件 id)"},
 		}, "task_id", "id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			return s.delegateToTask(ctx, in, (*agent.ToolSet).NodeDetailTool)
@@ -500,6 +501,17 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if n == 0 {
 				return actool.Errorf(fmt.Sprintf("未找到 finding_id=%d 对应的漏洞记录(先用 report_finding 登记)", nodeID)), nil
 			}
+			// 判重触发：报告是判重依据之一。已经审过的漏洞要强制重审（旧结论基于旧报告）；
+			// 还没审过的若仍在待审集合里，批次开跑时会读到新报告，无需额外排队。
+			if fid, ferr := s.m.pg.FindingIDByNodeID(nodeID); ferr == nil && fid > 0 {
+				if f, ferr := s.m.pg.GetFinding(fid); ferr == nil && f != nil && f.TaskID != nil {
+					force := false
+					if meta, merr := s.m.pg.FindingAuditMeta([]int64{fid}); merr == nil {
+						force = meta[fid].Audited
+					}
+					s.engine.EnqueueAudit(*f.TaskID, fid, "edit_evidence", force)
+				}
+			}
 			return actool.Text(fmt.Sprintf("finding %d report updated (%d chars)", nodeID, len(a.Report))), nil
 		})
 }
@@ -540,7 +552,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()
 	s.seedPlannerDefaultBindings()
-	s.seedPlannerListAssetsBinding()
+	s.seedPlannerListComponentsBinding()
 	s.seedCompanyScopeRebind()
 	s.seedWorkerReadToolsUnbind() // list_facts/list_companies/list_worker_traces 从 worker 默认解绑(一次性)
 	s.seedWorkerReadbackRebind()  // 修复旧迁移误删：把 search_all_worker_traces/get_worker_trace/node_detail 补绑回 worker(一次性)
@@ -550,6 +562,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedMainAgentPrompt()         // mainagent 提示词加入「目标达成后 add_intent 反问是否建目标」(一次性)
 	s.reseedPlannerPrompt()           // planner 提示词:重写「0 意图」正当理由 + 加量化验收核对(一次性)
 	s.reseedWorkerPrompt()            // worker 提示词:加否定结论证据门槛(一次性)
+	s.reseedWorkerExtractPrompt()     // worker 提示词:加「解包后必须 register_extract 登记」
 	s.seedReporterAgent()             // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
 	s.upgradeReporterTriggerMessage() // 老库补迁移:让 reporter 回传 evidence_version(一次性)
 	s.migrateReporterWorkflow()       // 修复旧库残留的 reproduction 工具/提示词绑定
@@ -563,8 +576,11 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedFindingTrafficTools() // 增加可选证据参数及只读证据工具，保留用户配置
 	s.seedFindingWorkflowTools()
 	s.seedFindingCaseTools()
+	// 判重审计的默认绑定：list_findings 这行是老工具，SeedTool 只在首插时写 agents，
+	// 所以老库里 auditor 一直没被绑上；这里补一次（函数内部有 flag，之后不再重复加）。
+	s.seedAuditorDefaultBindings()
 	// 注：pentest 的默认工具绑定无需迁移——BuiltinToolSeeds 在全新初始化时就把
-	// list_assets/insert_assets/report_finding/list_findings/list_companies 连同
+	// list_components/insert_components/report_finding/list_findings/list_companies 连同
 	// pentest 一起 seed 好了（项目尚无旧库，不做迁移）。
 }
 
@@ -629,7 +645,9 @@ func (s *Server) migrateReporterWorkflow() {
 // reaches an old DB otherwise. Preserves each tool's agent binding + enabled flag.
 // Bump the flag whenever these tools' schemas/descriptions change in code.
 func (s *Server) refreshBuiltinToolSchemas() {
-	const flag = "tool_schema_refresh_v8_finding_case_tools"
+	// 合并版：两侧各自 bump 过一次刷新标记（RuoJi6 v8_finding_case_tools、ARTEX-IOT v9_poc_files_param），
+	// 这里用新标记再刷一次，保证来自任一侧的老库都把两侧新增/变更的工具 schema 补齐。
+	const flag = "tool_schema_refresh_v10_merge"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -643,11 +661,11 @@ func (s *Server) refreshBuiltinToolSchemas() {
 	// 同时把部分内置 agent 工具刷成代码默认：
 	//   - goal_met：旧库 seed 的描述带“结束本轮规划”的误导，会让 planner 把它当成
 	//     “结束空轮”的手段、刚开跑就误判整个任务完成。
-	//   - insert_assets：新增 related 入参(标记资产是否与当前任务相关、决定是否入覆盖度)，
+	//   - insert_components：新增 related 入参(标记组件是否与当前任务相关、决定是否入覆盖度)，
 	//     SeedTool 首插入only，旧库已 seed 的 schema 否则收不到这个新参数。
 	//   - list_facts：改为分页，新增 limit/before/q 入参；旧库已 seed 的空 schema 否则
 	//     在工具管理页显示「无参数」，模型也拿不到这几个参数说明。
-	refreshBuiltin := map[string]bool{"goal_met": true, "insert_assets": true, "list_facts": true}
+	refreshBuiltin := map[string]bool{"goal_met": true, "insert_components": true, "list_facts": true, "report_finding": true, "save_poc": true}
 	for _, sd := range agent.BuiltinToolSeeds() {
 		if !refreshBuiltin[sd.Key] {
 			continue
@@ -745,7 +763,7 @@ func (s *Server) reseedMainAgentPrompt() {
 // 找回。settings flag 守卫 → 只做一次。全新库无需处理(SeedPromptIfEmpty 已 seed 最新默认)。与
 // reseedGoalsPrompt 完全同构。
 func (s *Server) reseedPlannerPrompt() {
-	const flag = "planner_prompt_compact_realistic_v2"
+	const flag = "planner_prompt_ignored_v3"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -766,7 +784,7 @@ func (s *Server) reseedPlannerPrompt() {
 		log.Printf("[prompts] planner 提示词重刷为新默认失败: %v", err)
 		return
 	}
-	log.Printf("[prompts] planner 提示词已追加新默认版本(精简重构+克制降级去重+深度优先+否定复核上界,一次性)")
+	log.Printf("[prompts] planner 提示词已追加新默认版本(ignored 组件不再派新意图,一次性)")
 }
 
 // reseedWorkerPrompt 把 worker 提示词刷成【当前代码默认】——默认正文 record_fact 段删掉了「否定类结论
@@ -796,7 +814,35 @@ func (s *Server) reseedWorkerPrompt() {
 		log.Printf("[prompts] worker 提示词重刷为新默认失败: %v", err)
 		return
 	}
-	log.Printf("[prompts] worker 提示词已追加新默认版本(查上下文段收敛为 list_assets/list_findings,去掉 list_facts/node_detail/asset_neighbors,一次性)")
+	log.Printf("[prompts] worker 提示词已追加新默认版本(查上下文段收敛为 list_components/list_findings,去掉 list_facts/node_detail/component_neighbors,一次性)")
+}
+
+// reseedWorkerExtractPrompt 把 worker 提示词刷成当前代码默认：默认正文新增了
+// 「解包完成后必须调 register_extract 登记根目录」这条（否则 agent_prompts 里的旧版本
+// 会盖住内置模板，worker 永远看不到这条要求）。与 reseedWorkerPrompt 完全同构：settings
+// flag 守卫只做一次，ResetPromptToDefault 追加新版本、旧版本留在历史里可回滚。
+func (s *Server) reseedWorkerExtractPrompt() {
+	const flag = "worker_prompt_register_extract_v5"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }()
+	a, err := s.m.pg.GetAgentByKey("worker")
+	if err != nil || a == nil {
+		return // 全新库尚未建 agent 行时,seedPrompts 会直接 seed 最新默认
+	}
+	tmpl := agent.BuiltinPromptSeeds()["worker"]
+	if tmpl == "" {
+		return
+	}
+	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		return
+	}
+	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf("[prompts] worker 提示词重刷(register_extract)失败: %v", err)
+		return
+	}
+	log.Printf("[prompts] worker 提示词已追加新默认版本(解包后必须 register_extract 登记根目录)")
 }
 
 // reporterToolCallMessage 必须无条件要求先读一次 get_finding_traffic 再写报告。
@@ -924,18 +970,18 @@ func (s *Server) seedPlannerDefaultBindings() {
 	_ = s.m.pg.SetSetting(flag, "true")
 }
 
-// seedPlannerListAssetsBinding adds "planner" to list_assets's binding ONCE
-// (guarded by a settings flag), so existing DBs — whose list_assets row was seeded
-// as auto/pentest-only — also let the planner query the asset store by DSL. Fresh
+// seedPlannerListComponentsBinding adds "planner" to list_components's binding ONCE
+// (guarded by a settings flag), so existing DBs — whose list_components row was seeded
+// as auto/pentest-only — also let the planner query the component store by DSL. Fresh
 // DBs already get it via PlannerTools(); this only backfills without overriding a
 // user unbind.
-func (s *Server) seedPlannerListAssetsBinding() {
-	const flag = "planner_list_assets_v1"
+func (s *Server) seedPlannerListComponentsBinding() {
+	const flag = "planner_list_components_v1"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
-	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"list_assets"}); err != nil {
-		log.Printf("[planner] list_assets 默认绑定失败: %v", err)
+	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"list_components"}); err != nil {
+		log.Printf("[planner] list_components 默认绑定失败: %v", err)
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
@@ -943,7 +989,7 @@ func (s *Server) seedPlannerListAssetsBinding() {
 
 // seedCompanyScopeRebind changes add_company_scope's default binding ONCE on
 // existing DBs (guarded by a settings flag): the tool moves off worker and onto
-// planner — defining a company's asset scope is a planning/main/auto concern, not
+// planner — defining a company's component scope is a planning/main/auto concern, not
 // something a worker does mid-exploration. Fresh DBs already get planner via
 // PlannerTools() and lack worker via WorkerTools(); this only backfills old rows.
 // One-shot + flag-guarded so a user who later re-binds worker isn't overridden.
@@ -1016,7 +1062,7 @@ func (s *Server) seedWorkerReadbackRebind() {
 // before Auto existed still give Auto its default toolset — without re-adding it
 // after a user deliberately unbinds.
 func (s *Server) seedAutoDefaultBindings() {
-	const flag = "auto_default_bindings_v3" // v3: 替换旧资产工具名，加入 insert_assets/add_company_scope
+	const flag = "auto_default_bindings_v3" // v3: 替换旧资产工具名，加入 insert_components/add_company_scope
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -1025,11 +1071,79 @@ func (s *Server) seedAutoDefaultBindings() {
 		keys = append(keys, t.Name())
 	}
 	keys = append(keys, platformToolKeys...)
-	// 资产工具：Auto 操作平台常要看/登记资产、管理公司范围。
-	keys = append(keys, "insert_assets", "add_company_scope", "list_assets")
+	// 组件工具：Auto 操作平台常要看/登记组件、管理公司范围。
+	keys = append(keys, "insert_components", "add_company_scope", "list_components")
 	if err := s.m.pg.AddAgentToToolBinding("auto", keys); err != nil {
 		log.Printf("[auto] 默认绑定失败: %v", err)
 		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// toolRequestFindingAudit 让主 agent / Auto 主动要求判重审计：只入队，不改业务数据。
+// finding_id 审单条（强制重审），task_id 审该任务全部活漏洞（按批跑完）。
+func (s *Server) toolRequestFindingAudit() actool.CoreTool {
+	return roTool("request_finding_audit",
+		"要求漏洞判重审计：给 finding_id 审这一条，或给 task_id 审该任务全部在处理的漏洞（按批跑）。只加入队列，不改任何漏洞数据；审计会自动合并重复漏洞。",
+		objSchema(map[string]any{
+			"finding_id": map[string]any{"type": "integer", "description": "单条漏洞 id（与 task_id 二选一）"},
+			"task_id":    map[string]any{"type": "integer", "description": "整任务判重（与 finding_id 二选一）"},
+		}),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				FindingID int64 `json:"finding_id"`
+				TaskID    int64 `json:"task_id"`
+			}
+			_ = json.Unmarshal(in, &a)
+			if !s.engine.AuditEnabled() {
+				return actool.Errorf("漏洞判重审计已在系统设置中关闭；请先在系统设置里打开"), nil
+			}
+			if a.FindingID > 0 {
+				f, err := s.m.pg.GetFinding(a.FindingID)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if f == nil {
+					return actool.Errorf(fmt.Sprintf("没有 id=%d 的漏洞", a.FindingID)), nil
+				}
+				if f.TaskID == nil {
+					return actool.Errorf("该漏洞没有归属任务，无法判重"), nil
+				}
+				s.engine.EnqueueAudit(*f.TaskID, a.FindingID, "manual_one", true)
+				pr := s.engine.AuditProgress(fmt.Sprintf("%d", *f.TaskID))
+				return actool.Text(fmt.Sprintf("已加入判重队列：#%d（任务 %d，待审 %d 条，运行中=%v）", a.FindingID, *f.TaskID, pr.Pending, pr.Running)), nil
+			}
+			if a.TaskID > 0 {
+				ids, err := s.m.pg.ActiveFindingIDs(a.TaskID)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				// 一次性入队，避免逐条入队时第一条就起批（整任务判重第一批只审 1 条）。
+				s.engine.EnqueueAuditBatch(a.TaskID, ids, "manual_task", true)
+				pr := s.engine.AuditProgress(fmt.Sprintf("%d", a.TaskID))
+				return actool.Text(fmt.Sprintf("已加入判重队列：任务 %d 的 %d 条漏洞（待审 %d 条，已处理 %d/%d 条，运行中=%v）",
+					a.TaskID, len(ids), pr.Pending, pr.Done, pr.Total, pr.Running)), nil
+			}
+			return actool.Errorf("finding_id 或 task_id 至少给一个"), nil
+		})
+}
+
+// seedAuditorDefaultBindings 把判重审计工具绑给 auditor（老库里这些工具行已存在，
+// SeedTool 只插不更新，所以用一次性迁移补绑定），并让人能通过主 agent / Auto 触发审计。
+func (s *Server) seedAuditorDefaultBindings() {
+	const flag = "auditor_default_bindings_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	auditTools := []string{"list_findings", "audit_get_findings", "consolidate_findings", "keep_separate"}
+	if err := s.m.pg.AddAgentToToolBinding("auditor", auditTools); err != nil {
+		log.Printf("[auditor] 默认绑定失败（下次启动重试）: %v", err)
+		return
+	}
+	for _, key := range []string{"mainagent", "auto"} {
+		if err := s.m.pg.AddAgentToToolBinding(key, []string{"request_finding_audit"}); err != nil {
+			log.Printf("[auditor] %s 触发工具绑定失败: %v", key, err)
+		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
 }

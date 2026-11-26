@@ -2,8 +2,10 @@
 
 import { type ReactNode, useEffect, useState } from "react";
 
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { BinaryIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { LanguageSwitcher } from "@/components/language-switcher";
@@ -88,6 +90,14 @@ function MainContentInner({ children }: { children: ReactNode }) {
                 {t("common.version")} · {version}
               </span>
             )}
+            <Link
+              href="/function/decompile"
+              prefetch={false}
+              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors"
+              title="反编译浏览（IDA 导出产物）"
+            >
+              <BinaryIcon className="size-3.5" /> 反编译
+            </Link>
             <UpdateBadge />
             <LanguageSwitcher />
             <LayoutControls />

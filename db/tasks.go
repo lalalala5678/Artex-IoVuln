@@ -58,9 +58,9 @@ type Task struct {
 	// planner 心跳触发间隔(秒)：距上轮 plan 结束/任务开始满该值且期间无触发 → 触发一轮。
 	// 下限=默认=300(5min)，低于一律抬到 300(在 CreateTask 归一)。见 docs/planner-trigger-impl-plan.md
 	PlanHeartbeatSeconds int `json:"plan_heartbeat_seconds"`
-	// CoverageEnabled 是「资产覆盖度功能」总开关(默认 true)。false 时：不计算/不展示测试
+	// CoverageEnabled 是「组件覆盖度功能」总开关(默认 true)。false 时：不计算/不展示测试
 	// 覆盖度、不自动累积 task_scope(source=auto)、不给 agent 开放 add_task_scope/
-	// list_untested_assets、态势里不注入 coverage 块(scope 字段仍保留)。company 关联
+	// list_untested_components、态势里不注入 coverage 块(scope 字段仍保留)。company 关联
 	// (task_scope kind=company)与此开关无关，永不受影响。见 db/task_scope.go。
 	CoverageEnabled   bool `json:"coverage_enabled"`
 	ShareGlobalAssets bool `json:"share_global_assets"`
@@ -72,14 +72,14 @@ type Task struct {
 // TaskDeleteResult reports optional related-data cleanup performed in the same
 // transaction as the task/exploration delete.
 type TaskDeleteResult struct {
-	AssetsDeleted     int64
-	AssetsDetached    int64
-	FindingsDeleted   int64
-	LLMRecordsDeleted int64
+	ComponentsDeleted  int64
+	ComponentsDetached int64
+	FindingsDeleted    int64
+	LLMRecordsDeleted  int64
 }
 
 // TaskDeletePreparation is produced inside the PostgreSQL deletion transaction
-// after asset and anchor writers have been excluded. Prepare callbacks may use
+// after component and anchor writers have been excluded. Prepare callbacks may use
 // TrafficHosts to stage an external traffic deletion before PostgreSQL commits.
 type TaskDeletePreparation struct {
 	ExplorationID int64
@@ -102,15 +102,15 @@ const MinPlanHeartbeatSeconds = 600
 // MaxTaskSourceCount bounds the amount of live inherited context one task can
 // pull into every planner/main-agent prompt. Inheritance is intentionally direct
 // only; keeping the fan-in bounded also prevents a single create request from
-// multiplying graph and asset-context queries without limit.
+// multiplying graph and component-context queries without limit.
 const MaxTaskSourceCount = 8
 
-// MaxTaskCompanyCount bounds the number of company asset scopes attached to a
+// MaxTaskCompanyCount bounds the number of company component scopes attached to a
 // task. Company scopes are prompt context, and their currently attributed
-// assets are snapshotted into the task at creation time.
+// components are snapshotted into the task at creation time.
 const MaxTaskCompanyCount = 32
 
-const taskCompanyAssetSource = "company"
+const taskCompanyComponentSource = "company"
 
 var (
 	ErrTaskCompanyIDsInvalid = errors.New("invalid task company ids")
@@ -192,13 +192,14 @@ type TaskCreateOptions struct {
 	CategoryID           *int64
 	SourceTaskIDs        []int64
 	CompanyIDs           []int64
+	CollectionIDs        []int64
 	LLMProfileIDs        []int64
 	TimeoutSeconds       int
 	NoResultSeconds      int
 	NoResultMinFindings  int
 	NoResultMinSeverity  string
 	PlanHeartbeatSeconds int
-	// CoverageEnabled 是「资产覆盖度功能」开关;nil=默认开(true)，让不关心该开关的创建
+	// CoverageEnabled 是「组件覆盖度功能」开关;nil=默认开(true)，让不关心该开关的创建
 	// 路径(编排 spawn、老 API)沿用原行为。仅 web 创建任务时可显式传 false 关闭。
 	CoverageEnabled *bool
 	// ShareGlobalAssets allows reading unrelated global assets. The default is false.
@@ -207,8 +208,6 @@ type TaskCreateOptions struct {
 	WorkerCount int
 	// Remark 是创建时可带的任务备注(最多 2000 字);空=无备注。
 	Remark string
-	// InterceptRules 是任务级资产拦截规则,创建时随任务在同一事务内写入 task_intercept_rules。
-	InterceptRules []TaskInterceptRuleInput
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -236,7 +235,7 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 	}
 	// origin fact: the exploration graph's root, a KindFact node (state='origin')
 	// holding the original task description. Goals/intents/findings descend from
-	// it, and the seeded target asset is anchored to it as lineage (the asset graph
+	// it, and the seeded target component is anchored to it as lineage (the component graph
 	// is global and shared, not isolated per task). Being a fact (not a special 'begin' kind) lets every
 	// intent uniformly connect to a fact node, including the first ones.
 	originPayload, _ := json.Marshal(map[string]any{
@@ -305,9 +304,6 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.Remark, opts.Category
 	if err := insertTaskLLMProfiles(tx, t.ID, opts.LLMProfileIDs); err != nil {
 		return nil, err
 	}
-	if err := insertTaskInterceptRules(tx, t.ID, opts.InterceptRules); err != nil {
-		return nil, err
-	}
 	if len(opts.LLMProfileIDs) == 0 {
 		t.LLMFailoverState = "default"
 	} else {
@@ -337,7 +333,7 @@ func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64) error {
 	if len(companyIDs) == 0 {
 		return nil
 	}
-	// Company scope edits rebuild assets.company_id. Serialize the creation-time
+	// Company scope edits rebuild components.company_id. Serialize the creation-time
 	// snapshot with those edits so the task sees one committed attribution state.
 	if err := lockCompanyScopeMutation(tx); err != nil {
 		return err
@@ -363,31 +359,6 @@ SELECT count(*) FROM inserted`, taskID, companyIDs).Scan(&inserted)
 		return fmt.Errorf("%w: one or more companies do not exist", ErrTaskCompanyNotFound)
 	}
 
-	// Updating task_ids fires sync_task_asset_links, which first creates generic
-	// source rows. The provenance upsert must therefore run afterwards so the
-	// company name and creation-time reason remain visible to operators.
-	if _, err := tx.Exec(`
-UPDATE assets
-SET task_ids=CASE
-    WHEN $1=ANY(task_ids) THEN task_ids
-    ELSE array_append(task_ids, $1)
-END
-WHERE company_id=ANY($2::bigint[])`, taskID, companyIDs); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`
-INSERT INTO task_asset_links(task_id, asset_id, source, source_summary)
-SELECT $1, asset.id, $3, '任务创建时关联企业：' || company.name
-FROM assets asset
-JOIN companies company ON company.id=asset.company_id
-WHERE asset.company_id=ANY($2::bigint[])
-  AND $1=ANY(asset.task_ids)
-ON CONFLICT (task_id, asset_id) DO UPDATE
-SET source=EXCLUDED.source,
-    source_summary=EXCLUDED.source_summary,
-    source_node_id=NULL`, taskID, companyIDs, taskCompanyAssetSource); err != nil {
-		return err
-	}
 	return nil
 }
 
@@ -733,7 +704,7 @@ UPDATE tasks
 }
 
 // DeleteTask preserves the historical behavior: remove the task and its
-// exploration subgraph while retaining global assets.
+// exploration subgraph while retaining global components.
 func (d *DB) DeleteTask(id int64) error {
 	_, err := d.DeleteTaskCascade(id, false, false)
 	return err
@@ -741,17 +712,17 @@ func (d *DB) DeleteTask(id int64) error {
 
 // DeleteTaskCascade hard-deletes a task and its exploration subgraph
 // (nodes/edges/activity via ON DELETE CASCADE). Optional standalone findings and
-// assets owned only by this task are deleted in the same transaction; shared
-// assets are retained and only have this task id detached. deleteLLMRecords is
+// components owned only by this task are deleted in the same transaction; shared
+// components are retained and only have this task id detached. deleteLLMRecords is
 // optional to preserve callers of the original two-option API.
-func (d *DB) DeleteTaskCascade(id int64, deleteAssets, deleteFindings bool, deleteLLMRecords ...bool) (TaskDeleteResult, error) {
+func (d *DB) DeleteTaskCascade(id int64, deleteComponents, deleteFindings bool, deleteLLMRecords ...bool) (TaskDeleteResult, error) {
 	deleteRecords := len(deleteLLMRecords) > 0 && deleteLLMRecords[0]
-	return d.DeleteTaskCascadePrepared(id, deleteAssets, deleteFindings, deleteRecords, nil)
+	return d.DeleteTaskCascadePrepared(id, deleteComponents, deleteFindings, deleteRecords, nil)
 }
 
 // DeleteTaskCascadePrepared coordinates reversible external deletion with the
 // PostgreSQL cascade. When prepare is non-nil, host ownership is resolved and
-// prepare is invoked inside this transaction while asset and anchor writers are
+// prepare is invoked inside this transaction while component and anchor writers are
 // excluded. The locks remain held through commit, closing the window where a
 // host could become shared after its traffic had already been staged.
 //
@@ -760,7 +731,7 @@ func (d *DB) DeleteTaskCascade(id int64, deleteAssets, deleteFindings bool, dele
 // external work that its callback staged successfully.
 func (d *DB) DeleteTaskCascadePrepared(
 	id int64,
-	deleteAssets, deleteFindings, deleteLLMRecords bool,
+	deleteComponents, deleteFindings, deleteLLMRecords bool,
 	prepare func(TaskDeletePreparation) error,
 ) (TaskDeleteResult, error) {
 	var result TaskDeleteResult
@@ -779,10 +750,10 @@ func (d *DB) DeleteTaskCascadePrepared(
 
 	// SHARE ROW EXCLUSIVE conflicts with every INSERT/UPDATE/DELETE on these
 	// tables and with another coordinated deletion. Taking both in one fixed order
-	// prevents phantoms (a distinct asset row for the same host) as well as new
+	// prevents phantoms (a distinct component row for the same host) as well as new
 	// ownership/anchor references until the deletion transaction commits.
-	if deleteAssets || prepare != nil {
-		if _, err := tx.Exec(`LOCK TABLE assets, exploration_anchors IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+	if deleteComponents || prepare != nil {
+		if _, err := tx.Exec(`LOCK TABLE components, exploration_anchors IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 			return result, err
 		}
 	}
@@ -798,24 +769,24 @@ func (d *DB) DeleteTaskCascadePrepared(
 			return result, err
 		}
 	}
-	if deleteAssets {
+	if deleteComponents {
 		// Ownership is the union of explicit task_ids and this exploration's anchors.
-		// An asset is deletable only when no other live task references it through
+		// An component is deletable only when no other live task references it through
 		// either mechanism. This covers legacy anchor-only seeds without destroying
 		// evidence anchored by another task.
 		res, err := tx.Exec(`
-WITH candidate_assets AS (
-  SELECT id FROM assets WHERE $1 = ANY(task_ids)
+WITH candidate_components AS (
+  SELECT id FROM components WHERE $1 = ANY(task_ids)
   UNION
-  SELECT ea.asset_id
+  SELECT ea.component_id
   FROM exploration_anchors ea
   JOIN exploration_nodes n ON n.id=ea.node_id
   WHERE n.exploration_id=$2
 ),
 deletable AS (
   SELECT a.id
-  FROM assets a
-  JOIN candidate_assets c ON c.id=a.id
+  FROM components a
+  JOIN candidate_components c ON c.id=a.id
   WHERE NOT EXISTS (
     SELECT 1 FROM tasks t
     WHERE t.id<>$1 AND t.deleted_at IS NULL AND t.id=ANY(a.task_ids)
@@ -824,20 +795,20 @@ deletable AS (
     FROM exploration_anchors ea
     JOIN exploration_nodes n ON n.id=ea.node_id
     JOIN tasks t ON t.exploration_id=n.exploration_id
-    WHERE ea.asset_id=a.id AND t.id<>$1 AND t.deleted_at IS NULL
+    WHERE ea.component_id=a.id AND t.id<>$1 AND t.deleted_at IS NULL
   )
 )
-DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
+DELETE FROM components a USING deletable d WHERE a.id=d.id`, id, expID)
 		if err != nil {
 			return result, err
 		}
-		result.AssetsDeleted, _ = res.RowsAffected()
+		result.ComponentsDeleted, _ = res.RowsAffected()
 
-		res, err = tx.Exec(`UPDATE assets SET task_ids = array_remove(task_ids, $1) WHERE $1 = ANY(task_ids)`, id)
+		res, err = tx.Exec(`UPDATE components SET task_ids = array_remove(task_ids, $1) WHERE $1 = ANY(task_ids)`, id)
 		if err != nil {
 			return result, err
 		}
-		result.AssetsDetached, _ = res.RowsAffected()
+		result.ComponentsDetached, _ = res.RowsAffected()
 	}
 	if deleteFindings {
 		res, err := tx.Exec(`DELETE FROM findings WHERE task_id = $1`, id)
@@ -852,6 +823,11 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 			return result, err
 		}
 		result.LLMRecordsDeleted, _ = res.RowsAffected()
+	}
+	// 反编译产物跟着任务走：产物文件在 stageTaskFiles 里随 tasks/<id>/ 一起删，
+	// 这里只收尸 job 行（否则删任务后留一堆指向空目录的记录）。
+	if _, err := tx.Exec(`DELETE FROM decompile_jobs WHERE task_id=$1`, id); err != nil {
+		return result, err
 	}
 	// llm_usage (the token metering ledger) is intentionally NOT deleted with the
 	// task — it is kept as historical accounting even after the task is gone.

@@ -54,12 +54,12 @@ func (items *companyScopeInputs) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// assetStore returns the asset store.
-func (s *Server) assetStore() *db.AssetStore {
+// componentStore returns the component store.
+func (s *Server) componentStore() *db.ComponentStore {
 	if s.m.pg == nil {
 		return nil
 	}
-	return s.m.pg.Assets()
+	return s.m.pg.Components()
 }
 
 // companyStore returns the company store.
@@ -231,10 +231,10 @@ func (s *Server) addCompanyScope(w http.ResponseWriter, r *http.Request) {
 		out["errors"] = errs
 	}
 	// Reported separately from errors: this is pre-existing bad data, not a fault
-	// in the submitted rules, but the operator still has to see it or those assets
+	// in the submitted rules, but the operator still has to see it or those components
 	// look like the IP/CIDR rules simply never match. A failure to build the
 	// warning must not fail the scope write that already committed.
-	if warning, err := cs.MalformedIPAssetWarning(); err == nil && warning != "" {
+	if warning, err := cs.MalformedIPComponentWarning(); err == nil && warning != "" {
 		out["warnings"] = []string{warning}
 	}
 	writeJSON(w, 200, out)
@@ -256,7 +256,7 @@ func (s *Server) deleteCompany(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		DeleteAssets bool `json:"delete_assets"`
+		DeleteComponents bool `json:"delete_components"`
 	}
 	// The body is optional. Only an actual empty body is ignored; malformed or
 	// trailing JSON is a client error.
@@ -278,7 +278,7 @@ func (s *Server) deleteCompany(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	assetsDeleted, err := s.m.DeleteCompanyWithAssets(id, req.DeleteAssets)
+	componentsDeleted, err := s.m.DeleteCompanyWithComponents(id, req.DeleteComponents)
 	if err != nil {
 		if errors.Is(err, db.ErrCompanyNotFound) {
 			writeErr(w, http.StatusNotFound, "company not found")
@@ -287,7 +287,7 @@ func (s *Server) deleteCompany(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"deleted": 1, "assets_deleted": assetsDeleted})
+	writeJSON(w, 200, map[string]any{"deleted": 1, "components_deleted": componentsDeleted})
 }
 
 // =====================================================================
@@ -308,16 +308,16 @@ func (s *Server) reattribute(w http.ResponseWriter, r *http.Request) {
 }
 
 // =====================================================================
-// GET /api/assets
+// GET /api/components
 // =====================================================================
 
 const (
-	defaultAssetPageSize = 50
-	maxAssetPageSize     = 200
+	defaultComponentPageSize = 50
+	maxComponentPageSize     = 200
 )
 
-func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
-	as := s.assetStore()
+func (s *Server) listComponents(w http.ResponseWriter, r *http.Request) {
+	as := s.componentStore()
 	if as == nil {
 		writeErr(w, 503, "database unavailable")
 		return
@@ -327,55 +327,52 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	if limit <= 0 {
-		limit = defaultAssetPageSize
-	} else if limit > maxAssetPageSize {
-		limit = maxAssetPageSize
+		limit = defaultComponentPageSize
+	} else if limit > maxComponentPageSize {
+		limit = maxComponentPageSize
 	}
 	if offset < 0 {
 		offset = 0
 	}
 
-	assets := []*db.Asset{}
+	components := []*db.Component{}
 	var err error
 	// total is the full match count ignoring limit/offset. Count first so an offset
 	// beyond the last row can return an empty page without an expensive scan.
 	total := 0
 
-	if dsl := q.Get("dsl"); dsl != "" {
+	// firmware=<sha256> 时按固件归属过滤：拼成 DSL 子句，与 dsl/type/status 同一条路径，
+	// 保证 total 和分页口径一致（组件可能在多固件任务里复用，这是唯一能按固件切开的维度）。
+	dsl := strings.TrimSpace(q.Get("dsl"))
+	if fw := strings.TrimSpace(q.Get("firmware")); fw != "" {
+		if !isSha256Hex(fw) {
+			writeErr(w, http.StatusBadRequest, "firmware 需要 64 位十六进制 sha256")
+			return
+		}
+		clause := "firmware_sha256==" + fw
+		if dsl == "" {
+			dsl = clause
+		} else {
+			dsl = "(" + dsl + ") AND " + clause
+		}
+	}
+	if dsl != "" {
 		if err := db.ValidateDSL(dsl); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		// task_id scopes the DSL search to a task's assets (the task detail
-		// "测试资产" search); 0 means the global asset view.
+		// task_id scopes the DSL search to a task's components (the task detail
+		// "测试组件" search); 0 means the global component view.
 		taskID, _ := strconv.ParseInt(q.Get("task_id"), 10, 64)
-		total, err = as.CountDSL(dsl, typ, taskID)
+		total, err = as.CountDSL(dsl, typ, q.Get("status"), taskID)
 		if err == nil && offset < total {
-			assets, err = as.QueryDSL(dsl, typ, taskID, limit, offset)
+			components, err = as.QueryDSL(dsl, typ, q.Get("status"), taskID, limit, offset)
 		}
 	} else {
-		companyID, _ := strconv.ParseInt(q.Get("company_id"), 10, 64)
 		taskID, _ := strconv.ParseInt(q.Get("task_id"), 10, 64)
-		switch {
-		case companyID > 0:
-			total, err = as.CountByCompany(companyID, typ)
-			if err == nil && offset < total {
-				assets, err = as.QueryByCompany(companyID, typ, limit, offset)
-			}
-		case taskID > 0:
-			total, err = as.CountByTask(taskID, typ)
-			if err == nil && offset < total {
-				assets, err = as.QueryByTask(taskID, typ, limit, offset)
-			}
-		default:
-			if typ == "" {
-				typ = "root_domain"
-			}
-			total, err = as.CountByType(typ)
-			if err == nil && offset < total {
-				assets, err = as.QueryByType(typ, limit, offset)
-			}
-		}
+		components, total, err = as.ListComponents(db.ComponentFilter{
+			Type: typ, Status: q.Get("status"), TaskID: taskID, Limit: limit, Offset: offset,
+		})
 	}
 
 	if err != nil {
@@ -383,29 +380,59 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"count":  len(assets),
-		"total":  total,
-		"assets": assets,
+		"count":      len(components),
+		"total":      total,
+		"components": components,
 	})
 }
 
 // =====================================================================
-// GET /api/assets/counts
+// GET /api/components/counts
 // =====================================================================
 
-func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
-	as := s.assetStore()
+// isSha256Hex reports whether v is a 64-char lowercase/uppercase hex string.
+func isSha256Hex(v string) bool {
+	if len(v) != 64 {
+		return false
+	}
+	for _, r := range v {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f', r >= 'A' && r <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) componentCounts(w http.ResponseWriter, r *http.Request) {
+	as := s.componentStore()
 	if as == nil {
 		writeErr(w, 503, "database unavailable")
 		return
 	}
-	var counts map[string]int
-	var err error
-	if taskID, _ := strconv.ParseInt(r.URL.Query().Get("task_id"), 10, 64); taskID > 0 {
-		counts, err = as.CountsByTypeForTask(taskID)
-	} else {
-		counts, err = as.CountsByType()
+	taskID, _ := strconv.ParseInt(r.URL.Query().Get("task_id"), 10, 64)
+	// by=firmware 时按固件 sha256 汇总（组件页的固件筛选下拉用）。
+	if r.URL.Query().Get("by") == "firmware" {
+		counts, err := as.FirmwareCounts(taskID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, counts)
+		return
 	}
+	// by=status 时按挖掘状态汇总（任务详情「组件」页的进度按钮用），默认按类型汇总。
+	if r.URL.Query().Get("by") == "status" {
+		counts, err := as.StatusCounts(taskID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, counts)
+		return
+	}
+	counts, err := as.CountsByType(taskID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -414,11 +441,11 @@ func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
 }
 
 // =====================================================================
-// DELETE /api/assets
+// DELETE /api/components
 // =====================================================================
 
-func (s *Server) deleteAssets(w http.ResponseWriter, r *http.Request) {
-	as := s.assetStore()
+func (s *Server) deleteComponents(w http.ResponseWriter, r *http.Request) {
+	as := s.componentStore()
 	if as == nil {
 		writeErr(w, 503, "database unavailable")
 		return
@@ -443,108 +470,124 @@ func (s *Server) deleteAssets(w http.ResponseWriter, r *http.Request) {
 }
 
 // =====================================================================
-// POST /api/assets
+// POST /api/components
 // =====================================================================
 
-func (s *Server) insertAssets(w http.ResponseWriter, r *http.Request) {
-	as := s.assetStore()
+func (s *Server) insertComponents(w http.ResponseWriter, r *http.Request) {
+	as := s.componentStore()
 	if as == nil {
 		writeErr(w, 503, "database unavailable")
 		return
 	}
 	var req struct {
-		TaskID int64 `json:"task_id"`
-		Assets []struct {
-			Type string `json:"type"`
-			// root_domain / subdomain
-			Domain      string   `json:"domain"`
-			ICP         string   `json:"icp"`
-			RecordType  string   `json:"record_type"`
-			RecordValue []string `json:"record_value"`
-			// ip
-			IP           string           `json:"ip"`
-			BoundDomains []string         `json:"bound_domains"`
-			OpenPorts    []db.PortService `json:"open_ports"`
-			// app
-			AppName     string `json:"app_name"`
-			BundleID    string `json:"bundle_id"`
-			Category    string `json:"category"`
-			Description string `json:"description"`
-			AppICP      string `json:"app_icp"`
-			// service http
-			URL           string           `json:"url"`
-			Technologies  []string         `json:"technologies"`
-			StatusCode    *int             `json:"status_code"`
-			ContentLength *int64           `json:"content_length"`
-			PageTitle     string           `json:"page_title"`
-			FaviconMMH3   string           `json:"favicon_mmh3"`
-			Auth          []map[string]any `json:"auth"`
-			ServiceIP     string           `json:"service_ip"`
-			// service other
-			Port        int    `json:"port"`
-			ServiceName string `json:"service_name"`
-			// endpoint
-			Method string           `json:"method"`
-			Params []map[string]any `json:"params"`
-		} `json:"assets"`
+		TaskID         int64               `json:"task_id"`
+		Components     []db.ComponentInput `json:"components"`
+		Type           string              `json:"type"`
+		ComponentName  string              `json:"component_name"`
+		Version        string              `json:"version"`
+		Vendor         string              `json:"vendor"`
+		BinaryPath     string              `json:"binary_path"`
+		ConfigPath     string              `json:"config_path"`
+		StartedBy      string              `json:"started_by"`
+		FirmwareSha256 string              `json:"firmware_sha256"`
+		Port           int                 `json:"port"`
+		Technologies   []string            `json:"technologies"`
+		Notes          string              `json:"notes"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "invalid JSON: "+err.Error())
 		return
 	}
+	items := req.Components
+	if len(items) == 0 {
+		items = []db.ComponentInput{{
+			Type: req.Type, Name: req.ComponentName, Version: req.Version,
+			Vendor: req.Vendor, BinaryPath: req.BinaryPath, ConfigPath: req.ConfigPath,
+			StartedBy: req.StartedBy, FirmwareSha256: req.FirmwareSha256,
+			Port: req.Port, Technologies: req.Technologies, Notes: req.Notes,
+		}}
+	}
+	var taskIDs []int64
+	if req.TaskID > 0 {
+		taskIDs = []int64{req.TaskID}
+	}
+	inserted, updated, ids, err := as.UpsertComponents(taskIDs, items)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if req.TaskID > 0 {
+		for _, id := range ids {
+			_ = as.SetTaskComponentSource(req.TaskID, id, "api", "通过组件 API 登记", nil)
+		}
+	}
+	writeJSON(w, 200, map[string]any{"inserted": inserted, "updated": updated, "ids": ids})
+}
 
-	type result struct {
-		Index int    `json:"index"`
-		ID    int64  `json:"id"`
-		Type  string `json:"type"`
-	}
-	type errEntry struct {
-		Index int    `json:"index"`
-		Error string `json:"error"`
-	}
-	var results []result
-	var errs []errEntry
+// =====================================================================
+// POST /api/components/{id}/status
+// =====================================================================
 
-	for i, a := range req.Assets {
-		var id int64
-		var err error
-		switch a.Type {
-		case "root_domain":
-			id, err = as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: a.Domain, ICP: a.ICP, TaskID: req.TaskID})
-		case "ip":
-			id, err = as.UpsertIP(db.UpsertIPReq{IP: a.IP, BoundDomains: a.BoundDomains, OpenPorts: a.OpenPorts, TaskID: req.TaskID})
-		case "subdomain":
-			id, err = as.UpsertSubdomain(db.UpsertSubdomainReq{Domain: a.Domain, RecordType: a.RecordType, RecordValue: a.RecordValue, ICP: a.ICP, TaskID: req.TaskID})
-		case "app":
-			id, err = as.UpsertApp(db.UpsertAppReq{Name: a.AppName, BundleID: a.BundleID, Category: a.Category, Description: a.Description, ICP: a.AppICP, TaskID: req.TaskID})
-		case "service":
-			if a.URL != "" {
-				svcIP := a.ServiceIP
-				if svcIP == "" {
-					svcIP = a.IP
-				}
-				id, err = as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: a.URL, Technologies: a.Technologies, StatusCode: a.StatusCode, ContentLength: a.ContentLength, PageTitle: a.PageTitle, FaviconMMH3: a.FaviconMMH3, Auth: a.Auth, IP: svcIP, TaskID: req.TaskID})
-			} else {
-				id, err = as.UpsertOtherService(db.UpsertOtherServiceReq{Domain: a.Domain, IP: a.IP, Port: a.Port, ServiceName: a.ServiceName, Auth: a.Auth, TaskID: req.TaskID})
-			}
-		case "endpoint":
-			svcIP := a.ServiceIP
-			if svcIP == "" {
-				svcIP = a.IP
-			}
-			id, err = as.UpsertEndpoint(db.UpsertEndpointReq{URL: a.URL, Method: a.Method, Params: a.Params, IP: svcIP, TaskID: req.TaskID})
-		default:
-			errs = append(errs, errEntry{Index: i, Error: "unknown type: " + a.Type})
-			continue
-		}
-		if err != nil {
-			errs = append(errs, errEntry{Index: i, Error: err.Error()})
-			continue
-		}
-		if req.TaskID > 0 {
-			_ = as.SetTaskAssetSource(req.TaskID, id, "api", "通过资产 API 登记", nil)
-		}
-		results = append(results, result{Index: i, ID: id, Type: a.Type})
+func (s *Server) setComponentStatus(w http.ResponseWriter, r *http.Request) {
+	as := s.componentStore()
+	if as == nil {
+		writeErr(w, 503, "database unavailable")
+		return
 	}
-	writeJSON(w, 200, map[string]any{"results": results, "errors": errs})
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, 400, "invalid component id")
+		return
+	}
+	var req struct {
+		Status string `json:"status"`
+		TaskID int64  `json:"task_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid JSON: "+err.Error())
+		return
+	}
+	// 带 task_id 时按任务守卫（与 set_component_status 工具同一口径：只有该任务范围内的
+	// 组件才能改状态）；不带则是组件库全局视角。
+	taskID := req.TaskID
+	if taskID <= 0 {
+		taskID, _ = strconv.ParseInt(r.URL.Query().Get("task_id"), 10, 64)
+	}
+	if err := as.SetTaskComponentStatus(taskID, id, req.Status); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "status": req.Status})
+}
+
+// POST /api/components/status —— 批量改状态（组件库多选后用）。
+func (s *Server) batchComponentStatus(w http.ResponseWriter, r *http.Request) {
+	as := s.componentStore()
+	if as == nil {
+		writeErr(w, 503, "database unavailable")
+		return
+	}
+	var req struct {
+		IDs    []int64 `json:"ids"`
+		Status string  `json:"status"`
+		TaskID int64   `json:"task_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid JSON: "+err.Error())
+		return
+	}
+	if len(req.IDs) == 0 {
+		writeErr(w, 400, "ids required")
+		return
+	}
+	if len(req.IDs) > 2000 {
+		writeErr(w, 400, "一次最多改 2000 个")
+		return
+	}
+	changed, err := as.SetComponentsStatus(req.TaskID, req.IDs, req.Status)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "status": req.Status, "changed": changed, "requested": len(req.IDs)})
 }

@@ -20,6 +20,7 @@ import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import { SEVERITY_FILTER_OPTIONS } from "@/lib/status";
 import type { Finding, FindingsPage, Severity } from "@/lib/types";
+import { withFrom } from "@/lib/utils";
 
 const PAGE_SIZE = 20;
 
@@ -224,7 +225,12 @@ export function RetestsTab({ taskId }: { taskId: string }) {
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <h2 className="min-w-0 flex-1 break-words font-medium">{findingLabel(selected, ui)}</h2>
                 <Button asChild variant="ghost" size="sm">
-                  <Link href={`/function/findings/detail?id=${selected.finding_id || selected.id}`}>
+                  <Link
+                    href={withFrom(
+                      `/function/findings/detail?id=${selected.finding_id || selected.id}`,
+                      `/function/tasks/detail?id=${encodeURIComponent(taskId)}&tab=retests`,
+                    )}
+                  >
                     {ui("screen.978074e2b1b941")}
                     <ArrowUpRightIcon data-icon="inline-end" />
                   </Link>
@@ -236,6 +242,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
               key={selected.id}
               findingId={selected.finding_id || selected.id}
               findingName={findingLabel(selected, ui)}
+              from={`/function/tasks/detail?id=${encodeURIComponent(taskId)}&tab=retests`}
               onCompleted={refresh}
             />
           </div>

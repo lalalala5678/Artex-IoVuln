@@ -2,7 +2,7 @@
   "screen.34d011b1c81f43": ["加载复测状态失败：{{v0}}", "Could not load retest status: {{v0}}"],
   "screen.f8ac8adc09dfbb": ["已开始下载导出文件", "Export download started"],
   "screen.d264572f9d3110": ["导出失败：{{v0}}", "Export failed: {{v0}}"],
-  "screen.4dfcf1b3cb8efc": ["资产树加载失败：{{v0}}", "Could not load asset tree: {{v0}}"],
+  "screen.4dfcf1b3cb8efc": ["组件树加载失败：{{v0}}", "Could not load component tree: {{v0}}"],
   "screen.caef7e7d3c7ddb": ["已标记为「{{v0}}」", "Marked as “{{v0}}”"],
   "screen.4cdda2a76dca47": ["更新失败：{{v0}}", "Update failed: {{v0}}"],
   "screen.1bd91a7d0c53c9": ["已保存", "Saved"],
@@ -24,7 +24,7 @@
   "screen.f8524eae6e2203": ["按漏洞", "By finding"],
   "screen.69c04c96fe6017": ["原始上报", "Raw reports"],
   "screen.db5e08278bfd13": ["按任务分组", "By task"],
-  "screen.ee7a3d75fc91e4": ["按资产", "By asset"],
+  "screen.ee7a3d75fc91e4": ["按组件", "By component"],
   "screen.3e04372feb7849": ["检索漏洞内容", "Search findings"],
   "screen.53d32aa661fad3": ["按{{v0}}等级筛选", "Filter by {{v0}} severity"],
   "screen.6320b4a8722a85": ["状态", "Status"],
@@ -42,7 +42,7 @@
   "screen.25ffb72f4218ca": ["已提交整理，按任务分别执行", "Review submitted; each task will run separately"],
   "screen.786fe65bb61d85": ["整理所选（", "Review selected ("],
   "screen.76420433f22d1c": ["导出", "Export"],
-  "screen.036f4b70eb7f43": ["全部资产", "All assets"],
+  "screen.036f4b70eb7f43": ["全部组件", "All components"],
   "screen.76e547a8fa5463": ["共", "Total"],
   "screen.e618ab1e086a8c": ["{{v0}}（任务 #{{v1}}）", "{{v0}} (Task #{{v1}})"],
   "screen.f4fc8dc74e621b": ["任务 #{{v0}}", "Task #{{v0}}"],
@@ -61,7 +61,10 @@
     "描述需要验证的利用路径、边界条件、目标或期望证据",
     "Describe the attack path, conditions, targets or evidence to verify"
   ],
-  "screen.283dfd33125455": ["新意图会继承该漏洞的资产锚点。", "The new intent inherits this finding’s asset scope."],
+  "screen.283dfd33125455": [
+    "新意图会继承该漏洞的组件锚点。",
+    "The new intent inherits this finding’s component scope."
+  ],
   "screen.2cd0f3be8738a8": ["取消", "Cancel"],
   "screen.41337e581d41d9": ["创建深入意图", "Create follow-up intent"],
   "screen.c97beaad217117": ["导出发现", "Export findings"],
@@ -336,7 +339,7 @@
   "screen.46625fcd2a1095": ["保存说明", "Save notes"],
   "screen.367839ef9f8c2f": ["严重度", "Severity"],
   "screen.f9d4d157ae40c7": ["漏洞名称", "Finding name"],
-  "screen.5f45bb826b168f": ["资产", "Assets"],
+  "screen.5f45bb826b168f": ["组件", "Components"],
   "screen.9f232c4d19886f": ["所属任务", "Task"],
   "screen.8b6ff498515bcc": ["时间", "Time"],
   "screen.ed31fbb483ee1b": ["操作", "Actions"],
@@ -361,7 +364,7 @@
   "screen.a3030bf8f16dc6": ["保存", "Save"],
   "screen.d883c636d3f891": ["证据", "Evidence"],
   "screen.e9b150245e3845": ["· 类型：", "· Type:"],
-  "screen.a85936ba84b226": ["· 资产：", "· Asset:"],
+  "screen.a85936ba84b226": ["· 组件：", "· Component:"],
   "screen.566e5ab4ab0638": ["详细报告", "Detailed report"],
   "screen.10a2e40390af5f": ["已复制详细报告", "Detailed report copied"],
   "screen.4927a53bcc886a": ["加载中…", "Loading…"],
@@ -430,7 +433,7 @@
   ],
   "screen.9d915a47a5e62b": ["漏洞 ID", "Finding ID"],
   "screen.d5e74de3449e74": ["处理状态", "Status"],
-  "screen.9747b6a94b737f": ["涉及资产", "Related assets"],
+  "screen.9747b6a94b737f": ["涉及组件", "Related components"],
   "screen.06ae67d1f3260f": ["—（任务已删除）", "— (task deleted)"],
   "screen.8e2a2e97e23d2a": ["发现时间", "Found at"],
   "screen.cd855ce7441993": ["报告撰写 Agent", "Report writing Agent"],
@@ -441,8 +444,8 @@
   "screen.10542494b3437a": ["播报板", "Activity board"],
   "screen.bfaee3ed1f063c": ["任务情报", "Task intelligence"],
   "screen.81a9d0b5a2a24f": ["流量", "Traffic"],
-  "screen.e3a1dbbaefc3d7": ["测试资产", "Test assets"],
-  "screen.8bd56c272abd3c": ["资产覆盖图", "Asset coverage"],
+  "screen.e3a1dbbaefc3d7": ["测试组件", "Test components"],
+  "screen.8bd56c272abd3c": ["组件覆盖图", "Component coverage"],
   "screen.b4c245b6421a35": ["拦截审批", "Interception approvals"],
   "screen.1e8ddd10bafe51": ["报告", "Report"],
   "screen.a54277ec3b81cc": ["配置链已耗尽", "Profile chain exhausted"],
@@ -494,8 +497,8 @@
   "screen.3eecd09d0bae8f": ["归档任务", "Archive task"],
   "screen.298f599bebbbb5": ["归档任务 #", "Archive task #"],
   "screen.edf90f6ca73fe6": [
-    "任务图谱、关联记录、独占资产与流量、工作文件和 LLM 历史将压缩到冷存储。归档完成后可在任务列表的“已归档”页还原。",
-    "The task graph, related records, exclusive assets and traffic, working files and LLM history will be compressed into cold storage. Restore the task from the Archived tab in the task list."
+    "任务图谱、关联记录、本任务组件与流量、工作文件和 LLM 历史将压缩到冷存储。归档完成后可在任务列表的“已归档”页还原。",
+    "The task graph, related records, exclusive components and traffic, working files and LLM history will be compressed into cold storage. Restore the task from the Archived tab in the task list."
   ],
   "screen.7850c90df42f60": ["确认归档", "Confirm archive"],
   "screen.1d14080c509213": ["暂停原因：", "Pause reason:"],
@@ -641,7 +644,7 @@
   "screen.d802d53cbfbf16": ["{{v0}} 分钟前", "{{v0}} minutes ago"],
   "screen.652624eeaa4601": ["{{v0}} 小时前", "{{v0}} hours ago"],
   "screen.3d7fd62e22c08e": ["{{v0}} 天前", "{{v0}} days ago"],
-  "screen.43dd7390ec1c18": ["涉及资产 ·", "Related assets ·"],
+  "screen.43dd7390ec1c18": ["涉及组件 ·", "Related components ·"],
   "screen.ba40014ff496f6": ["类型", "Type"],
   "screen.fd5cd9b2448cd1": ["节点 #{{v0}}", "Node #{{v0}}"],
   "screen.35970a35ec84a5": ["节点 #", "Node #"],
@@ -704,10 +707,10 @@
     "暂无操作约束。建任务时会自动从描述/目标抽取；也可在此手动增删改，用来框定「允许/禁止做哪些操作」。",
     "No operational constraints. They are extracted from the description and goals on creation; you can also add, edit or remove them here."
   ],
-  "screen.1f3fea8ba99368": ["资产测试覆盖度", "Asset test coverage"],
+  "screen.1f3fea8ba99368": ["组件测试覆盖度", "Component test coverage"],
   "screen.3bbf3619429b58": ["（粗估，仅供参考）", "(approximate, for reference)"],
   "screen.a5b4e9d5e4e0f1": ["已测", "Tested"],
-  "screen.aac19d278a1d06": ["/ 范围内", "/ In scope"],
+  "screen.aac19d278a1d06": ["/ 组件共", "/ Components in total"],
   "screen.a9f27504fc5dfa": ["LLM Token 用量", "LLM token usage"],
   "screen.518ff9cbbd34ee": ["（按模型统计", "(by model"],
   "screen.8ae5affe549abb": ["，共 {{v0}} 次调用", ", {{v0}} calls total"],
@@ -731,8 +734,8 @@
   "screen.f51539de19d5cf": ["如 example.com", "e.g. example.com"],
   "screen.49f1e2b9d18b55": ["继承", "Inherited"],
   "screen.1a08b3ad372db3": [
-    "暂无测试范围，添加后可作为资产覆盖度的分母。",
-    "No test scope yet. Add entries to calculate asset coverage."
+    "暂无测试范围，添加后可作为组件覆盖度的分母。",
+    "No test scope yet. Add entries to calculate component coverage."
   ],
   "screen.07b960cac23749": ["心跳", "Heartbeat"],
   "screen.98085443a99345": ["引擎态", "Engine state"],
@@ -800,12 +803,12 @@
   "screen.b16342240c9bf7": ["未展示的", "Hidden"],
   "screen.d4e2c8f0b28219": [
     "已测优先展示。点「展示更多」把下一批拉进图里。",
-    "Tested assets appear first. Click Show more to add the next batch."
+    "Tested components appear first. Click Show more to add the next batch."
   ],
   "screen.5ca3407cf12bb3": ["展示更多（+", "Show more (+"],
   "screen.33f3d352b377f1": ["暂无该区域资产证据", "No asset evidence in this zone"],
-  "screen.1b1878ef15e2dd": ["资产关系图", "Asset relationship graph"],
-  "screen.e55034530fb968": ["按资产层级展示关联关系", "Relationships by asset hierarchy"],
+  "screen.1b1878ef15e2dd": ["组件关系图", "Component relationship graph"],
+  "screen.e55034530fb968": ["按组件层级展示关联关系", "Relationships by component hierarchy"],
   "screen.9e3eb877a14c61": ["网络拓扑梳理 Agent", "Network topology Agent"],
   "screen.7d68c8ed51849a": [
     "正在梳理网络拓扑，并生成两份结果…",
@@ -813,12 +816,15 @@
   ],
   "screen.547357026293fb": ["最近梳理 {{v0}}", "Last mapped {{v0}}"],
   "screen.83d3a366b39275": ["网络拓扑等待梳理", "Network topology not mapped yet"],
-  "screen.acb517b5bd9e43": ["正在读取资产库关系…", "Reading asset relationships…"],
-  "screen.3207729eeb3065": ["资产库实时数据 · {{v0}}", "Live asset data · {{v0}}"],
-  "screen.86a58a759bc19b": ["等待读取资产库", "Waiting to read assets"],
+  "screen.acb517b5bd9e43": ["正在读取组件库关系…", "Reading component relationships…"],
+  "screen.3207729eeb3065": ["组件库实时数据 · {{v0}}", "Live component data · {{v0}}"],
+  "screen.86a58a759bc19b": ["等待读取组件库", "Waiting to read components"],
   "screen.166f5a8e8ab338": ["范围内", "In scope"],
   "screen.1d9f3033dc8842": ["· 已测", "· Tested"],
-  "screen.14bacb60e1be7c": ["暂无范围内资产（先锚定任务范围）", "No in-scope assets. Set the task scope first"],
+  "screen.14bacb60e1be7c": [
+    "暂无范围内组件（先在组件页登记或让 agent 解包登记）",
+    "No in-scope components yet (register them on the Components page, or let the agent register them during unpacking)"
+  ],
   "screen.90bb34c2f1de36": ["收起面板", "Collapse panel"],
   "screen.764aba1c4a9d94": ["重置视图", "Reset view"],
   "screen.90e2a5949e1b31": ["重新梳理网络拓扑", "Remap network topology"],
@@ -834,11 +840,11 @@
     "Only nodes with real asset evidence are shown. Links indicate asset ownership or association, not verified network communication paths."
   ],
   "screen.a6f0e728f0e6e7": [
-    "资产关系图直接读取资产库，不需要额外梳理；点击节点查看详情并高亮关系链。灰色「⋯」可展开更多资产。",
-    "The relationship graph reads the asset database directly. Click a node for details and highlighted relationships. Expand gray “⋯” nodes to see more assets."
+    "组件关系图直接读取组件库，不需要额外梳理；点击节点查看详情并高亮关系链。灰色「⋯」可展开更多组件。",
+    "The relationship graph reads the component database directly. Click a node for details and highlighted relationships. Expand gray “⋯” nodes to see more components."
   ],
   "screen.fc76a37a8a6265": ["关系路径", "Relationship path"],
-  "screen.53bd9290102ee6": ["从当前资产向上追溯关联关系", "Trace relationships upward from the selected asset"],
+  "screen.53bd9290102ee6": ["从当前组件向上追溯关联关系", "Trace relationships upward from the selected component"],
   "screen.69b351c5d2dd33": ["清除高亮", "Clear highlighting"],
   "screen.3f3bd1799ec1f3": ["未命名配置", "Unnamed profile"],
   "screen.c404effc172031": ["入", "In"],
@@ -856,7 +862,7 @@
     "删除该意图（需填写原因，可选假删除/真删除）",
     "Delete this intent (reason required; soft or permanent deletion)"
   ],
-  "screen.e6deb9ffcb73bc": ["当前资产：", "Current asset:"],
+  "screen.e6deb9ffcb73bc": ["当前组件：", "Current component:"],
   "screen.d49374e6d050fc": [" · 来源任务 #{{v0}}", " · Source task #{{v0}}"],
   "screen.a6794c150f204c": ["上传失败：{{v0}}", "Upload failed: {{v0}}"],
   "screen.8ed5bb2664dbf4": ["新建会话失败：{{v0}}", "Could not create session: {{v0}}"],
@@ -945,8 +951,8 @@
     "Main Agent is running. Use /btw to ask a side question…"
   ],
   "screen.37bfd75d1dd86e": [
-    "给主 Agent 发消息，@ 引用漏洞、资产等…",
-    "Message the main Agent; use @ to reference findings, assets and more…"
+    "给主 Agent 发消息，@ 引用漏洞、组件等…",
+    "Message the main Agent; use @ to reference findings, components and more…"
   ],
   "screen.bb5caa9c59767e": ["上传文件", "Upload files"],
   "screen.98687574006380": ["发送旁路问题", "Send side question"],
@@ -996,8 +1002,8 @@
   "screen.a3ea3c17b401bd": ["确认删除", "Confirm deletion"],
   "screen.5c04734285accd": ["开启新会话？", "Start a new session?"],
   "screen.7cd8b965bfe2a3": [
-    "当前会话会被归档（可随时切回），主 Agent 将以干净的上下文继续。任务的图谱、资产、目标不受影响。",
-    "The current session will be archived and can be reopened later. The main Agent continues with a clean context. The task graph, assets and goals are retained."
+    "当前会话会被归档（可随时切回），主 Agent 将以干净的上下文继续。任务的图谱、组件、目标不受影响。",
+    "The current session will be archived and can be reopened later. The main Agent continues with a clean context. The task graph, components and goals are retained."
   ],
   "screen.c4d0edd8c65ac4": ["开启中…", "Starting…"],
   "screen.a0da8597ba75bb": ["开启新会话", "Start new session"],
@@ -2961,6 +2967,17 @@
   "builtinAgentDescription.12": [
     "从漏洞详情手动启动，保存独立复测结论",
     "Start from a finding and save an independent retest conclusion."
+  ],
+  "screen.cd108011b7bd7c": ["判重 Agent", "Deduplication Agent"],
+  "screen.3344faeec559c5": ["判重 Agent · 重复漏洞审计", "Deduplication Agent · Duplicate finding review"],
+  "screen.a981c51cd86afd": ["固件", "Firmware"],
+  "screen.a56c125677ba24": ["靶机", "Target device"],
+  "screen.65fed8d3f03aa8": ["（不挖组件不计入总数）", "(components marked “Do not test” are not counted)"],
+  "screen.2c48656067ca9d": ["如 RP09_1.0.44.bin", "e.g. RP09_1.0.44.bin"],
+  "screen.3fa26c36c0aad0": ["如 192.168.1.50 RP09", "e.g. 192.168.1.50 RP09"],
+  "screen.40c115980f45af": [
+    "该漏洞可能已在判重审计中并入其他条目（合并后旧编号会消失），请回发现列表按漏洞类型或入口查找。",
+    "This finding may have been merged into another entry during the deduplication audit (old IDs disappear after a merge). Go back to the findings list and search by vulnerability type or entry point."
   ],
   "punctuation.f2e44c6c95": ["）", ")"],
   "punctuation.ece2891a25": ["Agent：", "Agent: "],

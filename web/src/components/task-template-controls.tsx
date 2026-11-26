@@ -5,7 +5,6 @@ import * as React from "react";
 import { LibraryIcon, PlusIcon, SaveIcon, Settings2Icon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
-import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,7 +35,6 @@ import { taskError } from "@/i18n/task-runtime";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import {
-  type AssetInterceptRuleInput,
   MAX_TASK_REMARK_RUNES,
   MAX_TASK_WORKER_COUNT,
   parseWorkerCountInput,
@@ -51,15 +49,11 @@ interface TemplateDraft {
   goal: string;
   remark: string;
   categoryID: number | null;
-  interceptRules: AssetInterceptRuleInput[];
   workerCount: string; // 输入框用字符串;空/0=用全局默认
 }
 
 // TemplateSeed 是「另存为模板」时从创建表单带入的初值。
-type TemplateSeed = Pick<
-  TemplateDraft,
-  "description" | "goal" | "remark" | "categoryID" | "interceptRules" | "workerCount"
->;
+type TemplateSeed = Pick<TemplateDraft, "description" | "goal" | "remark" | "categoryID" | "workerCount">;
 
 interface TaskTemplateManagerProps {
   open: boolean;
@@ -77,7 +71,6 @@ const emptyDraft = (): TemplateDraft => ({
   goal: "",
   remark: "",
   categoryID: null,
-  interceptRules: [],
   workerCount: "",
 });
 
@@ -88,7 +81,6 @@ function templateDraft(template: TaskTemplate): TemplateDraft {
     goal: template.goal,
     remark: template.remark ?? "",
     categoryID: template.category_id ?? null,
-    interceptRules: template.intercept_rules ?? [],
     workerCount: template.worker_count ? String(template.worker_count) : "",
   };
 }
@@ -129,7 +121,6 @@ function TaskTemplateManager({
           goal: seed.goal,
           remark: seed.remark,
           categoryID: seed.categoryID,
-          interceptRules: seed.interceptRules,
           workerCount: seed.workerCount,
         });
       } else if (templates[0]) {
@@ -174,9 +165,6 @@ function TaskTemplateManager({
       remark: draft.remark.trim(),
       category_id: draft.categoryID,
       worker_count: workerCount,
-      intercept_rules: draft.interceptRules
-        .map((r) => ({ ...r, pattern: r.pattern.trim() }))
-        .filter((r) => r.pattern !== ""),
     };
     if (!input.name || !input.description || !input.goal) {
       toast.error(translate("taskUI.templateRequired"));
@@ -348,14 +336,6 @@ function TaskTemplateManager({
                   </NativeSelect>
                   <FieldDescription>{translate("taskUI.templateCategoryHelp")}</FieldDescription>
                 </Field>
-                <Field>
-                  <FieldLabel>{translate("taskUI.templateRules")}</FieldLabel>
-                  <AssetInterceptRulesEditor
-                    value={draft.interceptRules}
-                    onChange={(rules) => patchDraft({ interceptRules: rules })}
-                  />
-                  <FieldDescription>{translate("taskUI.templateRulesHelp")}</FieldDescription>
-                </Field>
               </FieldGroup>
             </ScrollArea>
           </div>
@@ -409,7 +389,6 @@ interface TaskTemplateControlsProps {
   goal: string;
   remark?: string;
   categoryID?: number;
-  interceptRules?: AssetInterceptRuleInput[];
   workerCount?: string;
   selectedTemplateID: number | null;
   onSelectedTemplateIDChange: (id: number | null) => void;
@@ -422,7 +401,6 @@ export function TaskTemplateControls({
   goal,
   remark = "",
   categoryID,
-  interceptRules,
   workerCount = "",
   selectedTemplateID,
   onSelectedTemplateIDChange,
@@ -532,7 +510,6 @@ export function TaskTemplateControls({
                   goal,
                   remark,
                   categoryID: categoryID ?? null,
-                  interceptRules: interceptRules ?? [],
                   workerCount,
                 })
               }

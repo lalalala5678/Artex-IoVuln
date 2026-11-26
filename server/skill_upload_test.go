@@ -38,12 +38,12 @@ func TestValidSkillName(t *testing.T) {
 
 func TestSkillRelPath(t *testing.T) {
 	ok := map[string]string{
-		"SKILL.md":           "SKILL.md",
-		"scripts/run.py":     "scripts/run.py",
-		"参考/中文说明.md":         "参考/中文说明.md",
-		"references/a b.txt": "references/a b.txt",
-		"./SKILL.md":         "SKILL.md",
-		"assets/图片-1_v2.png": "assets/图片-1_v2.png",
+		"SKILL.md":               "SKILL.md",
+		"scripts/run.py":         "scripts/run.py",
+		"参考/中文说明.md":             "参考/中文说明.md",
+		"references/a b.txt":     "references/a b.txt",
+		"./SKILL.md":             "SKILL.md",
+		"components/图片-1_v2.png": "components/图片-1_v2.png",
 	}
 	for in, want := range ok {
 		got, msg := skillRelPath(in)

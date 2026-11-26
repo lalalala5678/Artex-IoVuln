@@ -359,7 +359,7 @@ test("notification fields and filters translate without changing API values or t
   );
   for (const [key, singular, plural] of [
     ["notify.tasks", "1 task", "2 tasks"],
-    ["notify.assets", "1 asset", "2 assets"],
+    ["notify.assets", "1 component", "2 components"],
     ["notify.minutes", "1 minute", "2 minutes"],
     ["notify.includeWords", "Type matches 1 keyword", "Type matches 2 keywords"],
     ["notify.total", "1 record", "2 records"],
@@ -401,18 +401,18 @@ test("task summaries, archive eligibility and category scope labels switch witho
   const i18n = createAppI18n();
   const translate = i18n.t.bind(i18n);
   const counts = {
-    assets_deleted: 1,
-    assets_detached: 2,
+    components_deleted: 1,
+    components_detached: 2,
     traffic_deleted: 0,
     files_deleted: false,
     findings_deleted: 1,
     llm_records_deleted: 0,
   };
-  assert.match(helpers.deleteSummary(counts, translate), /任务已删除.*删除资产 1 条/);
+  assert.match(helpers.deleteSummary(counts, translate), /任务已删除.*删除组件 1 条/);
   await i18n.changeLanguage("en");
   assert.equal(
     helpers.deleteSummary(counts, translate),
-    "Task deleted (Deleted 1 asset, Unlinked 2 shared assets, Deleted 1 finding)",
+    "Task deleted (Deleted 1 component, Unlinked 2 shared components, Deleted 1 finding)",
   );
   assert.equal(helpers.archiveBlockReason({ status: "queued", queued: true }, translate), "Pause queued tasks first");
   assert.equal(helpers.archiveBlockReason({ status: "running" }, translate), "Pause active or unfinished tasks first");
@@ -438,8 +438,6 @@ test("task summaries, archive eligibility and category scope labels switch witho
     translate("taskUI.categoryUsed", { count: 1 }),
     "1 task uses this category. Renaming updates the task list.",
   );
-  for (const kind of ["exact_domain", "exact_ip", "exact_url", "fuzzy_domain", "fuzzy_ip", "fuzzy_url", "cidr"])
-    assert.ok(Object.hasOwn(resources.en.translation, `taskUI.assetRule.${kind}`));
   const upload = tree.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "appendUploads");
   assert.ok(upload.getText(tree).includes("worker 可用 Read/Bash 按路径打开"));
 });

@@ -43,15 +43,18 @@ import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { LLMProfile, Task } from "@/lib/types";
 import { MAX_TASK_WORKER_COUNT, parseWorkerCountInput } from "@/lib/types";
+import { BACK_TO_PARAM, backTo } from "@/lib/utils";
 
-import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
+import { ComponentsTab } from "./_tabs/components-tab";
 import { CoverageGraphTab } from "./_tabs/coverage-graph-tab";
+import { DecompileTab } from "./_tabs/decompile-tab";
 import { FilesTab } from "./_tabs/files-tab";
 import { FindingsTab } from "./_tabs/findings-tab";
 import { GraphTab } from "./_tabs/graph-tab";
 import { InterceptTab } from "./_tabs/intercept-tab";
 import { OverviewTab } from "./_tabs/overview-tab";
+import { PocTab } from "./_tabs/poc-tab";
 import { ReportTab } from "./_tabs/report-tab";
 import { RetestsTab } from "./_tabs/retests-tab";
 import { SessionsTab } from "./_tabs/sessions-tab";
@@ -66,7 +69,9 @@ const TABS = (ui: UITranslate) => [
   { value: "retests", label: ui("screen.d95315ddeb80c2") },
   { value: "traffic", label: ui("screen.81a9d0b5a2a24f") },
   { value: "files", label: ui("taskFiles.tab") },
-  { value: "assets", label: ui("screen.e3a1dbbaefc3d7") },
+  { value: "poc", label: "PoC" },
+  { value: "components", label: ui("screen.e3a1dbbaefc3d7") },
+  { value: "decompile", label: "反编译" },
   { value: "coverage", label: ui("screen.8bd56c272abd3c") },
   { value: "intercept", label: ui("screen.b4c245b6421a35") },
   { value: "report", label: ui("screen.1e8ddd10bafe51") },
@@ -305,6 +310,7 @@ function TaskDetailInner() {
   const [task, setTask] = React.useState<Task | null>(null);
   const [paused, setPaused] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
+  // tab 进 URL：从漏洞详情「返回」时能回到原来的 tab（?tab=findings 等）。
   const requestedTab = searchParams.get("tab") ?? "sessions";
   const normalizedRequestedTab = requestedTab === "http-history" ? "traffic" : requestedTab;
   const [tab, setTab] = React.useState(
@@ -313,6 +319,8 @@ function TaskDetailInner() {
   React.useEffect(() => {
     if (TABS(liveUI).some((item) => item.value === normalizedRequestedTab)) setTab(normalizedRequestedTab);
   }, [normalizedRequestedTab, liveUI]);
+  // 返回按钮回到来的那一页（任务列表 / 漏洞详情 / 仪表盘…），没有 from 时回任务列表。
+  const backHref = backTo(searchParams.get(BACK_TO_PARAM), "/function/tasks");
   const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [archiving, setArchiving] = React.useState(false);
@@ -411,8 +419,8 @@ function TaskDetailInner() {
         </p>
         {loaded && (
           <Button asChild variant="outline">
-            <Link href="/function/tasks">
-              <ArrowLeftIcon /> {ui("screen.d3e1da94411f62")}
+            <Link href={backHref}>
+              <ArrowLeftIcon /> {ui("screen.572cf45ba43634")}
             </Link>
           </Button>
         )}
@@ -469,7 +477,7 @@ function TaskDetailInner() {
         <div className="flex items-center gap-2">
           <SidebarTrigger className="-ml-1" />
           <Button asChild variant="ghost" size="icon" className="size-7">
-            <Link href="/function/tasks">
+            <Link href={backHref} title="返回上一页">
               <ArrowLeftIcon />
             </Link>
           </Button>
@@ -624,8 +632,14 @@ function TaskDetailInner() {
         <TabsContent value="files" className="mt-0">
           <FilesTab key={id} task={task} active={tab === "files"} />
         </TabsContent>
-        <TabsContent value="assets" className="mt-0">
-          <AssetsTab taskId={id} />
+        <TabsContent value="poc" className="mt-0">
+          <PocTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="components" className="mt-0">
+          <ComponentsTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="decompile" className="mt-0 min-h-0 overflow-hidden">
+          <DecompileTab taskId={id} />
         </TabsContent>
         <TabsContent value="coverage" className="mt-0">
           <CoverageGraphTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />

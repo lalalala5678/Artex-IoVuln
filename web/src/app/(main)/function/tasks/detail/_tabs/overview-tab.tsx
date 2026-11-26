@@ -16,8 +16,10 @@ import {
   ShieldCheckIcon,
   TargetIcon,
   Trash2Icon,
+  UploadIcon,
   XIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
@@ -25,12 +27,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Progress } from "@/components/ui/progress";
-import { Switch } from "@/components/ui/switch";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
+import { componentTypeLabel } from "@/lib/task-components";
 import type {
-  AssetInterceptKind,
-  AssetInterceptRule,
   Finding,
   ModelTokenStat,
   Stats,
@@ -56,6 +56,10 @@ function cacheHitRate(cacheRead: number, input: number): string {
 
 // 测试范围一条的显示值：域名 / 网段 / 公司。
 function scopeValue(row: TaskScopeRow, ui: UITranslate): string {
+  // 固件行：文件名 + 摘要前 8 位，便于区分同名固件
+  if (row.kind === "firmware" && row.value) {
+    return row.sha256 ? `${row.value}（sha256 ${row.sha256.slice(0, 8)}）` : row.value;
+  }
   if (row.value) return row.value;
   if (row.domain) return row.domain;
   if (row.net) return row.net;
@@ -72,6 +76,8 @@ const SCOPE_KIND_LABELS = (ui: UITranslate): Record<TaskScopeRow["kind"], string
   cidr: ui("screen.097e79b99ea5ca"),
   icp: "ICP",
   keyword: ui("screen.1f7f0db90f932d"),
+  firmware: ui("screen.a981c51cd86afd"),
+  device: ui("screen.a56c125677ba24"),
 });
 
 const SCOPE_SOURCE_LABELS = (ui: UITranslate): Record<TaskScopeRow["source"], string> => ({
@@ -127,6 +133,14 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const [scopeValueInput, setScopeValueInput] = React.useState("");
   const [scopeBusy, setScopeBusy] = React.useState(false);
   const [scopeErr, setScopeErr] = React.useState("");
+  // 解包状态：探测 tasks/<id>/ 下有没有 extract / _extracted / squashfs-root 之类的目录。
+  // null = 还没查到或查询失败，只影响显示，不阻塞页面。
+  const [firmwareUnpacked, setFirmwareUnpacked] = React.useState<boolean | null>(null);
+  // 固件补传：建任务时上传失败/漏传时，这里能补上（复用 POST /api/tasks/{id}/firmware），
+  // 不必重开任务，也不会让 agent 到宿主机满盘找固件。
+  const [firmwareBusy, setFirmwareBusy] = React.useState(false);
+  const [firmwareErr, setFirmwareErr] = React.useState("");
+  const firmwareInputRef = React.useRef<HTMLInputElement>(null);
   // 按模型的 token 用量（来自常开的 llm_usage 计量账本，逐次精确）。
   const [modelTokens, setModelTokens] = React.useState<ModelTokenStat[]>([]);
   // 目标管理：目标列表 + 新增表单 + 行内编辑状态。
@@ -165,6 +179,72 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       // 忽略：无 asset store 时接口 503，范围卡片自然为空
     }
   }, [taskId]);
+
+  // 补传固件：POST /api/tasks/{id}/firmware，后端落盘到 tasks/<id>/firmware/ 并登记范围，
+  // 成功后重新拉一次 scope（固件行出现/更新），解包状态 effect 也会随之重算。
+  async function uploadFirmwareFile(file: File) {
+    setFirmwareBusy(true);
+    setFirmwareErr("");
+    try {
+      await api.uploadFirmware(taskId, file);
+      await loadScope();
+    } catch (e) {
+      setFirmwareErr(`上传失败：${(e as Error).message}`);
+    } finally {
+      setFirmwareBusy(false);
+    }
+  }
+
+  // 固件行（来自 scope）+ 解包状态（看 tasks/<id>/ 里有没有解包产物目录）。
+  const firmwareRow = scope.find((s) => s.kind === "firmware");
+  // 固件厂商/版本：人可覆盖（同 sha 全局一致），Agent 只能补空。
+  const [fwMetaEditing, setFwMetaEditing] = React.useState(false);
+  const [fwMetaBusy, setFwMetaBusy] = React.useState(false);
+  const [fwVendor, setFwVendor] = React.useState("");
+  const [fwVersion, setFwVersion] = React.useState("");
+  React.useEffect(() => {
+    setFwVendor(firmwareRow?.vendor ?? "");
+    setFwVersion(firmwareRow?.version ?? "");
+  }, [firmwareRow?.sha256, firmwareRow?.vendor, firmwareRow?.version]);
+
+  const saveFirmwareMeta = async () => {
+    if (!taskId) return;
+    setFwMetaBusy(true);
+    try {
+      const r = await api.setTaskFirmwareMeta(taskId, {
+        vendor: fwVendor.trim(),
+        version: fwVersion.trim(),
+      });
+      toast.success(r.pending ? "已暂存，上传固件后自动绑定" : "已更新（同一固件的所有记录一起生效）");
+      setFwMetaEditing(false);
+      await loadScope();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "保存失败");
+    } finally {
+      setFwMetaBusy(false);
+    }
+  };
+
+  React.useEffect(() => {
+    if (!firmwareRow) {
+      setFirmwareUnpacked(null);
+      return;
+    }
+    let alive = true;
+    api
+      .workspaceList(`tasks/${taskId}`)
+      .then((r) => {
+        if (!alive) return;
+        const hit = (r.entries ?? []).some((e) => e.dir && /(extract|_extracted|squashfs-root)/i.test(e.name));
+        setFirmwareUnpacked(hit);
+      })
+      .catch(() => {
+        if (alive) setFirmwareUnpacked(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [taskId, firmwareRow?.value, firmwareRow?.sha256]);
 
   const loadGoals = React.useCallback(async () => {
     try {
@@ -451,6 +531,95 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             <div className="text-xs font-medium text-muted-foreground">{ui("screen.57060c88a36bf3")}</div>
             <p className="text-sm whitespace-pre-wrap break-words">{task?.goal?.trim() || "—"}</p>
           </div>
+          <div className="flex flex-col gap-1.5 sm:col-span-2">
+            <div className="text-xs font-medium text-muted-foreground">固件</div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+              {firmwareRow ? (
+                <>
+                  <span className="font-mono break-all">{firmwareRow.value || "—"}</span>
+                  {firmwareRow.sha256 && (
+                    <span className="font-mono text-xs text-muted-foreground" title={firmwareRow.sha256}>
+                      sha256 {firmwareRow.sha256.slice(0, 12)}
+                    </span>
+                  )}
+                  <span className="text-xs text-muted-foreground">
+                    {firmwareUnpacked === null ? "解包状态 —" : firmwareUnpacked ? "已解包" : "未解包"}
+                  </span>
+                  <span className="flex items-center gap-1 text-xs">
+                    <span className="text-muted-foreground">厂商</span>
+                    <span className="font-mono">{firmwareRow.vendor || "—"}</span>
+                    <span className="text-muted-foreground">版本</span>
+                    <span className="font-mono">{firmwareRow.version || "—"}</span>
+                    {firmwareRow.meta_source && (
+                      <span className="text-muted-foreground">
+                        （{firmwareRow.meta_source === "manual" ? "人工" : "Agent"}）
+                      </span>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-1.5 text-xs"
+                      onClick={() => setFwMetaEditing((v) => !v)}
+                    >
+                      {fwMetaEditing ? "取消" : "修改"}
+                    </Button>
+                  </span>
+                </>
+              ) : (
+                <span className="text-muted-foreground text-xs">
+                  未上传固件（上传后落到 tasks/{taskId}/firmware/，并自动登记为测试范围）
+                </span>
+              )}
+              <input
+                ref={firmwareInputRef}
+                type="file"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void uploadFirmwareFile(f);
+                  if (firmwareInputRef.current) firmwareInputRef.current.value = "";
+                }}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-6 px-2 text-xs"
+                disabled={firmwareBusy}
+                onClick={() => firmwareInputRef.current?.click()}
+              >
+                {firmwareBusy ? <RefreshCwIcon className="size-3 animate-spin" /> : <UploadIcon className="size-3" />}
+                {firmwareBusy ? "上传中" : firmwareRow ? "补传固件" : "上传固件"}
+              </Button>
+              {firmwareErr && <span className="text-xs text-red-500">{firmwareErr}</span>}
+            </div>
+            {fwMetaEditing && (
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <Input
+                  className="h-7 w-40 text-xs"
+                  placeholder="固件厂商，如 Tenda"
+                  value={fwVendor}
+                  onChange={(e) => setFwVendor(e.target.value)}
+                />
+                <Input
+                  className="h-7 w-40 text-xs"
+                  placeholder="固件版本，如 15.03.05.19"
+                  value={fwVersion}
+                  onChange={(e) => setFwVersion(e.target.value)}
+                />
+                <Button
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  disabled={fwMetaBusy}
+                  onClick={() => void saveFirmwareMeta()}
+                >
+                  {fwMetaBusy ? "保存中…" : "保存"}
+                </Button>
+                <span className="text-muted-foreground text-xs">
+                  只改固件本身，同一固件（sha256）的所有记录一起生效；组件自己的版本/厂商不受影响
+                </span>
+              </div>
+            )}
+          </div>
         </CardContent>
       </Card>
       {/* 目标管理：查看/新增/修改/删除本任务的探索目标。新增与修改会通知规划者并复活任务，
@@ -703,8 +872,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           )}
         </CardContent>
       </Card>
-      <TaskInterceptRulesCard taskId={taskId} />
-      {coverage && coverage.enabled && coverage.scope_rows > 0 && (
+      {coverage && coverage.enabled && coverage.denominator > 0 && (
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
@@ -715,20 +883,21 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           <CardContent className="flex flex-col gap-3">
             <div className="flex items-baseline gap-3">
               <span className="text-2xl font-semibold tabular-nums">
-                {coverage.pct != null ? Math.round(coverage.pct * 100) + "%" : "—"}
+                {coverage.pct != null ? Math.round(coverage.pct) + "%" : "—"}
               </span>
               <span className="text-muted-foreground text-sm">
                 {ui("screen.a5b4e9d5e4e0f1")}
                 {coverage.tested} {ui("screen.aac19d278a1d06")}
                 {coverage.denominator}
+                <span className="ml-1.5 opacity-70">{ui("screen.65fed8d3f03aa8")}</span>
               </span>
             </div>
-            {coverage.pct != null && <Progress value={Math.round(coverage.pct * 100)} />}
+            {coverage.pct != null && <Progress value={Math.round(coverage.pct)} />}
             {coverage.by_type.length > 0 && (
               <div className="flex flex-wrap gap-1.5 text-xs">
                 {coverage.by_type.map((b) => (
                   <span key={b.type} className="bg-muted rounded px-1.5 py-0.5">
-                    <span className="text-muted-foreground">{b.type}</span>{" "}
+                    <span className="text-muted-foreground">{componentTypeLabel(b.type)}</span>{" "}
                     <span className="tabular-nums font-medium">
                       {b.tested}/{b.total}
                     </span>
@@ -838,6 +1007,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               <NativeSelectOption value="icp">ICP</NativeSelectOption>
               <NativeSelectOption value="keyword">{ui("screen.1f7f0db90f932d")}</NativeSelectOption>
               <NativeSelectOption value="company">{ui("screen.e06ff957ed48e8")}</NativeSelectOption>
+              <NativeSelectOption value="firmware">{ui("screen.a981c51cd86afd")}</NativeSelectOption>
+              <NativeSelectOption value="device">{ui("screen.a56c125677ba24")}</NativeSelectOption>
             </NativeSelect>
             <Input
               className="h-7 w-56 text-sm"
@@ -850,7 +1021,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       ? ui("screen.e1be8d821d9d6a")
                       : scopeKind === "keyword"
                         ? ui("screen.ecb61a559391db")
-                        : ui("screen.f51539de19d5cf")
+                        : scopeKind === "firmware"
+                          ? ui("screen.2c48656067ca9d")
+                          : scopeKind === "device"
+                            ? ui("screen.3fa26c36c0aad0")
+                            : ui("screen.f51539de19d5cf")
               }
               value={scopeValueInput}
               onChange={(e) => setScopeValueInput(e.target.value)}
@@ -1077,278 +1252,5 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         />
       </div>
     </div>
-  );
-}
-
-const TASK_RULE_KIND_OPTIONS = (
-  ui: UITranslate,
-): { value: AssetInterceptKind; label: string; placeholder: string }[] => [
-  { value: "exact_domain", label: ui("screen.0197fed8c2149d"), placeholder: "example.gov.cn" },
-  { value: "exact_ip", label: ui("screen.bece7fde434202"), placeholder: "203.0.113.10" },
-  { value: "exact_url", label: ui("screen.bc6e5cd63310d1"), placeholder: "https://example.com/login" },
-  { value: "fuzzy_domain", label: ui("screen.0958b6ce71b44e"), placeholder: ".gov.cn" },
-  { value: "fuzzy_ip", label: ui("screen.2f565eee814bb7"), placeholder: "203.0.113." },
-  { value: "fuzzy_url", label: ui("screen.2100659ebbb4df"), placeholder: "/admin" },
-  { value: "cidr", label: ui("screen.cc8f71b98fccc4"), placeholder: "192.168.0.0/16" },
-];
-
-const TASK_RULE_KIND_LABEL = (ui: UITranslate): Record<AssetInterceptKind, string> =>
-  Object.fromEntries(TASK_RULE_KIND_OPTIONS(ui).map((o) => [o.value, o.label])) as Record<AssetInterceptKind, string>;
-
-// TaskInterceptRulesCard 在任务详情总览里管理「任务级资产拦截 / 允许规则」：
-// 列表 + 新增 + 行内编辑 + 删除 + 启用开关。规则仅本任务生效，不进全局表。
-function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
-  const { ui } = useUITranslation();
-
-  const [rules, setRules] = React.useState<AssetInterceptRule[]>([]);
-  const [busy, setBusy] = React.useState(false);
-  const [err, setErr] = React.useState("");
-  const [newAction, setNewAction] = React.useState<"block" | "allow">("block");
-  const [newKind, setNewKind] = React.useState<AssetInterceptKind>("fuzzy_domain");
-  const [newPattern, setNewPattern] = React.useState("");
-  const [newNote, setNewNote] = React.useState("");
-  const [editId, setEditId] = React.useState<number | null>(null);
-  const [editAction, setEditAction] = React.useState<"block" | "allow">("block");
-  const [editKind, setEditKind] = React.useState<AssetInterceptKind>("fuzzy_domain");
-  const [editPattern, setEditPattern] = React.useState("");
-  const [editNote, setEditNote] = React.useState("");
-
-  const load = React.useCallback(async () => {
-    try {
-      setRules(await api.taskInterceptRules(taskId));
-    } catch {
-      // 忽略瞬时错误
-    }
-  }, [taskId]);
-
-  React.useEffect(() => {
-    void load();
-  }, [load]);
-
-  async function add() {
-    if (!newPattern.trim()) return;
-    setBusy(true);
-    setErr("");
-    try {
-      await api.createTaskInterceptRule(taskId, {
-        action: newAction,
-        kind: newKind,
-        pattern: newPattern.trim(),
-        note: newNote.trim(),
-        enabled: true,
-      });
-      setNewPattern("");
-      setNewNote("");
-      await load();
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function startEdit(r: AssetInterceptRule) {
-    setEditId(r.id);
-    setEditAction(r.action ?? "block");
-    setEditKind(r.kind);
-    setEditPattern(r.pattern);
-    setEditNote(r.note);
-    setErr("");
-  }
-
-  async function saveEdit(r: AssetInterceptRule) {
-    if (!editPattern.trim()) return;
-    setBusy(true);
-    setErr("");
-    try {
-      await api.updateTaskInterceptRule(taskId, r.id, {
-        action: editAction,
-        kind: editKind,
-        pattern: editPattern.trim(),
-        note: editNote.trim(),
-        enabled: r.enabled,
-      });
-      setEditId(null);
-      await load();
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function remove(r: AssetInterceptRule) {
-    setRules((prev) => prev.filter((x) => x.id !== r.id));
-    try {
-      await api.deleteTaskInterceptRule(taskId, r.id);
-    } catch {
-      await load();
-    }
-  }
-
-  async function toggle(r: AssetInterceptRule) {
-    setRules((prev) => prev.map((x) => (x.id === r.id ? { ...x, enabled: !x.enabled } : x)));
-    try {
-      await api.toggleTaskInterceptRule(taskId, r.id, !r.enabled);
-    } catch {
-      await load();
-    }
-  }
-
-  const placeholder = TASK_RULE_KIND_OPTIONS(ui).find((o) => o.value === newKind)?.placeholder ?? "";
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <ShieldCheckIcon className="size-4 text-sky-500" /> {ui("screen.3b84e275738c44")}
-          <span className="text-muted-foreground text-xs font-normal">
-            {ui("screen.8e67b6bf7df911")}
-            {rules.length} {ui("screen.34265e57698b1a")}
-          </span>
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
-        {/* 新增表单 */}
-        <div className="flex flex-wrap items-center gap-2">
-          <NativeSelect size="sm" value={newAction} onChange={(e) => setNewAction(e.target.value as "block" | "allow")}>
-            <NativeSelectOption value="block">{ui("screen.bf33347e3c8572")}</NativeSelectOption>
-            <NativeSelectOption value="allow">{ui("screen.ce7ef28b670ade")}</NativeSelectOption>
-          </NativeSelect>
-          <NativeSelect size="sm" value={newKind} onChange={(e) => setNewKind(e.target.value as AssetInterceptKind)}>
-            {TASK_RULE_KIND_OPTIONS(ui).map((o) => (
-              <NativeSelectOption key={o.value} value={o.value}>
-                {o.label}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          <Input
-            className="h-7 min-w-56 flex-1 text-sm"
-            placeholder={placeholder}
-            value={newPattern}
-            onChange={(e) => setNewPattern(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void add();
-            }}
-            disabled={busy}
-          />
-          <Input
-            className="h-7 w-36 text-sm"
-            placeholder={ui("screen.60f5d305b71a06")}
-            value={newNote}
-            onChange={(e) => setNewNote(e.target.value)}
-            disabled={busy}
-          />
-          <Button size="sm" variant="outline" disabled={busy || !newPattern.trim()} onClick={() => void add()}>
-            <PlusIcon className="size-3.5" /> {ui("screen.7a8a11ead50742")}
-          </Button>
-          {err && <span className="text-xs text-red-500">{err}</span>}
-        </div>
-        {/* 规则列表 */}
-        {rules.length > 0 ? (
-          <div className="flex flex-col gap-1.5">
-            {rules.map((r) =>
-              editId === r.id ? (
-                <div key={r.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
-                  <NativeSelect
-                    size="sm"
-                    value={editAction}
-                    onChange={(e) => setEditAction(e.target.value as "block" | "allow")}
-                  >
-                    <NativeSelectOption value="block">{ui("screen.bf33347e3c8572")}</NativeSelectOption>
-                    <NativeSelectOption value="allow">{ui("screen.ce7ef28b670ade")}</NativeSelectOption>
-                  </NativeSelect>
-                  <NativeSelect
-                    size="sm"
-                    value={editKind}
-                    onChange={(e) => setEditKind(e.target.value as AssetInterceptKind)}
-                  >
-                    {TASK_RULE_KIND_OPTIONS(ui).map((o) => (
-                      <NativeSelectOption key={o.value} value={o.value}>
-                        {o.label}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                  <Input
-                    className="h-7 min-w-56 flex-1 text-sm"
-                    value={editPattern}
-                    onChange={(e) => setEditPattern(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") void saveEdit(r);
-                      if (e.key === "Escape") setEditId(null);
-                    }}
-                    disabled={busy}
-                    autoFocus
-                  />
-                  <Input
-                    className="h-7 w-36 text-sm"
-                    placeholder={ui("screen.60f5d305b71a06")}
-                    value={editNote}
-                    onChange={(e) => setEditNote(e.target.value)}
-                    disabled={busy}
-                  />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
-                    disabled={busy || !editPattern.trim()}
-                    onClick={() => void saveEdit(r)}
-                  >
-                    <CheckIcon className="size-3.5 text-emerald-500" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
-                    disabled={busy}
-                    onClick={() => setEditId(null)}
-                  >
-                    <XIcon className="size-3.5" />
-                  </Button>
-                </div>
-              ) : (
-                <div key={r.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
-                  <span
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
-                      r.action === "allow"
-                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                        : "bg-red-500/15 text-red-600 dark:text-red-400"
-                    }`}
-                  >
-                    {r.action === "allow" ? ui("screen.ce7ef28b670ade") : ui("screen.bf33347e3c8572")}
-                  </span>
-                  <span className="text-muted-foreground shrink-0 text-xs">{TASK_RULE_KIND_LABEL(ui)[r.kind]}</span>
-                  <code className="bg-muted min-w-0 flex-1 truncate rounded px-1.5 py-0.5 text-xs">{r.pattern}</code>
-                  {r.note && (
-                    <span className="text-muted-foreground max-w-[120px] shrink-0 truncate text-xs">{r.note}</span>
-                  )}
-                  <Switch checked={r.enabled} onCheckedChange={() => void toggle(r)} />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
-                    disabled={busy}
-                    onClick={() => startEdit(r)}
-                  >
-                    <PencilIcon className="size-3.5" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
-                    disabled={busy}
-                    onClick={() => void remove(r)}
-                  >
-                    <Trash2Icon className="size-3.5 text-red-500" />
-                  </Button>
-                </div>
-              ),
-            )}
-          </div>
-        ) : (
-          <p className="text-muted-foreground text-sm">{ui("screen.fc8a845b142807")}</p>
-        )}
-      </CardContent>
-    </Card>
   );
 }

@@ -90,7 +90,7 @@ function visible(html) {
 test("all main pages render English fixed labels and switch back", async () => {
   const main = base + "/src/app/(main)";
   const files = fs.readdirSync(main, { recursive: true }).filter((f) => f.endsWith("page.tsx"));
-  assert.ok(files.length >= 27);
+  assert.ok(files.length >= 26);
   for (const f of files) {
     route = "/" + f.replace("/page.tsx", "");
     const Page = load(main + "/" + f).default;
@@ -113,7 +113,9 @@ test("all task detail tabs render their English fixed UI", async () => {
     ["broadcast", "BroadcastTab"],
     ["findings", "FindingsTab"],
     ["retests", "RetestsTab"],
-    ["assets", "AssetsTab"],
+    ["components", "ComponentsTab"],
+    ["poc", "PocTab"],
+    ["decompile", "DecompileTab"],
     ["coverage-graph", "CoverageGraphTab"],
     ["intercept", "InterceptTab"],
     ["report", "ReportTab"],
@@ -254,7 +256,7 @@ test("populated findings translate actions and headers while retaining original 
     vulnclass: "SQL Injection",
     summary: "原始 AI 发现内容",
     ts: "2026-11-10T12:30:00Z",
-    assets: [],
+    components: [],
   };
   const props = {
     items: [finding],
@@ -303,10 +305,6 @@ test("scope errors, source labels and Repeater defaults translate only at UI bou
   assert.equal(agentDisplayName({ key: "goals", name: "目标拆解" }, ui), "Goal decomposition");
   assert.equal(agentDisplayName({ key: "custom", name: "目标拆解" }, ui), "目标拆解");
   assert.equal(agentDisplayName({ key: "goals", name: "自定义名称" }, ui), "自定义名称");
-  const { taskAssetSourceLabel, taskAssetTypeLabel } = load(base + "/src/lib/task-assets.ts");
-  assert.equal(taskAssetSourceLabel("manual", ui), "Added manually");
-  assert.equal(taskAssetTypeLabel("root_domain", ui), "Root domain");
-  assert.equal(taskAssetSourceLabel("future-source", ui), "future-source");
 });
 
 test("every fixed UI key resolves and English resources contain no untranslated Chinese", () => {

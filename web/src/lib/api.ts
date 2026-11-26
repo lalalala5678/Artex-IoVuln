@@ -13,10 +13,8 @@ import type {
   AgentDetail,
   AgentTrigger,
   ArchiveBatchItem,
-  Asset,
-  AssetInterceptRule,
-  AssetInterceptRuleInput,
   Audit,
+  AuditQueueStatus,
   BatchCategoryItem,
   BatchControlItem,
   ChatAttachment,
@@ -24,12 +22,20 @@ import type {
   Company,
   CompanyScopeMutation,
   CompanyScopeRule,
+  Component,
+  ComponentStatus,
   Conversation,
   ConvTokenSummary,
-  CoverageAssetRefs,
+  CoverageComponentRefs,
   CoverageGraphData,
   CredentialTrafficDetail,
   DailyTokenBucket,
+  DecompileCode,
+  DecompileFunc,
+  DecompileJob,
+  DecompileJobDetail,
+  DecompileSearchHit,
+  DecompileStatus,
   DeleteTaskOptions,
   DeleteTaskResult,
   Edge,
@@ -38,11 +44,11 @@ import type {
   ExplorationNodePage,
   ExplorationNodeQuery,
   Finding,
-  FindingAssetTree,
   FindingCaseDetail,
   FindingCasePage,
   FindingCaseReviewRun,
   FindingCaseSuggestion,
+  FindingComponentTree,
   FindingDeepenResponse,
   FindingGroupsPage,
   FindingQuery,
@@ -53,7 +59,7 @@ import type {
   FindingTraffic,
   FindingTrafficDetail,
   IntelligencePage,
-  IntentAsset,
+  IntentComponent,
   InterceptApprovalFilter,
   InterceptApprovalRow,
   InterceptDetail,
@@ -76,6 +82,8 @@ import type {
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
+  PocFileContent,
+  PocFileEntry,
   PromptVar,
   PromptVersion,
   ProxyPoolEntry,
@@ -87,16 +95,14 @@ import type {
   Severity,
   SkillCall,
   SkillItem,
-  SSProject,
-  SSTask,
   Stats,
   SystemMetrics,
   Task,
   TaskArchive,
   TaskArchivePage,
-  TaskAssetMutation,
-  TaskAssetScopeMutation,
   TaskCategory,
+  TaskComponentMutation,
+  TaskComponentScopeMutation,
   TaskConstraint,
   TaskFileListing,
   TaskGoal,
@@ -368,7 +374,7 @@ function normalizeProxyPool<T extends { entries: ProxyPoolEntry[]; switch_log: P
 const tq = (task?: string, sep: "?" | "&" = "?") => (task ? `${sep}task=${encodeURIComponent(task)}` : "");
 
 // findingFilterParams 把发现页的筛选条件序列化成 query string。列表 / 分组 /
-// 资产树 / 导出共用同一份,新增筛选项只改这里(后端也只解析这一份)。
+// 组件树 / 导出共用同一份,新增筛选项只改这里(后端也只解析这一份)。
 function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSearchParams {
   const p = new URLSearchParams();
   if (q.severity && q.severity !== "all") p.set("severity", q.severity);
@@ -380,7 +386,7 @@ function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSea
   if (q.timeDirection) p.set("time_direction", q.timeDirection);
   if (q.from) p.set("from", q.from);
   if (q.to) p.set("to", q.to);
-  if (q.assetScope) p.set("asset_scope", q.assetScope);
+  if (q.componentScope) p.set("component_scope", q.componentScope);
   return p;
 }
 
@@ -422,6 +428,57 @@ function schedulePayload(input: ScheduleInput) {
     start_immediately: input.start_immediately ?? false,
     task_ids: input.task_ids,
   };
+}
+
+// ---- 漏洞产物（每个 finding 一个包） ----
+export type FindingArtifactKey = "report" | "poc" | "video" | "traffic" | "evidence";
+
+export interface FindingArtifactFile {
+  name: string;
+  bytes: number;
+  duration_ms?: number;
+}
+
+export interface FindingArtifactItem {
+  key: FindingArtifactKey;
+  label: string;
+  count: number;
+  bytes: number;
+  available: boolean;
+  note?: string;
+  files: FindingArtifactFile[];
+}
+
+export interface FindingArtifactSet {
+  id: number;
+  name: string;
+  task_id: number;
+  total_bytes: number;
+  items: FindingArtifactItem[];
+}
+
+// authHeaders 统一鉴权头（没有 token 时返回空对象）。
+function authHeaders(): Record<string, string> {
+  const token = getToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+// saveBlobResponse 把 fetch 的二进制响应存成本地文件，文件名取 Content-Disposition
+// （filename* 优先，中文中文名不乱码；取不到用兜底名）。
+async function saveBlobResponse(r: Response, fallbackName: string) {
+  const blob = await r.blob();
+  const disp = r.headers.get("Content-Disposition") ?? "";
+  const star = disp.match(/filename\*=UTF-8''([^;]+)/i);
+  const plain = disp.match(/filename="?([^";]+)"?/i);
+  const filename = star ? decodeURIComponent(star[1]) : (plain?.[1] ?? fallbackName);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 export const api = {
@@ -486,7 +543,8 @@ export const api = {
     shareGlobalAssets?: boolean;
     coverageEnabled?: boolean;
     workerCount?: number;
-    interceptRules?: AssetInterceptRuleInput[];
+    firmwareVendor?: string;
+    firmwareVersion?: string;
     schedule?: ScheduleInput;
   }) =>
     post<Task>("/tasks", {
@@ -498,6 +556,8 @@ export const api = {
       llm_profile_ids: input.llmProfileIds ?? [],
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
+      firmware_vendor: input.firmwareVendor ?? "",
+      firmware_version: input.firmwareVersion ?? "",
       timeout_seconds: input.timeoutSeconds ?? 0,
       no_result_seconds: input.noResultSeconds ?? 0,
       no_result_min_findings: input.noResultMinFindings ?? 1,
@@ -505,9 +565,8 @@ export const api = {
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = 后端归一到默认 600(10min)
       share_global_assets: input.shareGlobalAssets ?? false,
-      coverage_enabled: input.coverageEnabled ?? true, // 默认开;false=关闭资产覆盖度功能
+      coverage_enabled: input.coverageEnabled ?? true, // 默认开;false=关闭组件覆盖度功能
       worker_count: input.workerCount ?? 0, // 0 = 用全局默认 workers
-      intercept_rules: input.interceptRules ?? [], // 任务级资产拦截规则
       schedule: input.schedule ? schedulePayload(input.schedule) : undefined,
     }),
   schedules: () => get<{ schedules: TaskSchedule[] }>("/schedules").then((r) => arr(r.schedules)),
@@ -541,19 +600,11 @@ export const api = {
     }),
   taskTemplates: () => get<{ templates: TaskTemplate[] }>("/task-templates").then((r) => arr(r.templates)),
   createTaskTemplate: (
-    input: Pick<
-      TaskTemplate,
-      "name" | "description" | "goal" | "remark" | "category_id" | "intercept_rules" | "worker_count"
-    >,
+    input: Pick<TaskTemplate, "name" | "description" | "goal" | "remark" | "category_id" | "worker_count">,
   ) => post<TaskTemplate>("/task-templates", input),
   updateTaskTemplate: (
     id: number,
-    input: Partial<
-      Pick<
-        TaskTemplate,
-        "name" | "description" | "goal" | "remark" | "category_id" | "intercept_rules" | "worker_count"
-      >
-    >,
+    input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "remark" | "category_id" | "worker_count">>,
   ) => patch<TaskTemplate>(`/task-templates/${id}`, input),
   deleteTaskTemplate: (id: number) => del<{ deleted: number }>(`/task-templates/${id}`),
   updateTaskLLMProfiles: (id: string, llmProfileIds: number[], activeLLMProfileId?: number) =>
@@ -623,17 +674,17 @@ export const api = {
   setActive: (id: string) => post<{ active: string }>("/active", { id }),
   // ---- stats ----
   stats: (task?: string) => get<Stats>(`/stats${tq(task)}`),
-  // 资产测试覆盖度(粗估，供参考)：范围内资产被 fact 碰过的占比 + 按类型的 总数/已测。
+  // 组件测试覆盖度(粗估，供参考)：本任务组件里 status=completed 的占比 + 按类型的 总数/已测。
   taskCoverage: (id: string) =>
     get<{
-      enabled: boolean; // 资产覆盖度功能是否开启；false 时其余字段为零值
+      enabled: boolean; // 覆盖度功能是否开启；false 时其余字段为零值
       scope_rows: number;
       denominator: number;
       tested: number;
       pct: number | null;
       by_type: { type: string; total: number; tested: number }[];
     }>(`/tasks/${id}/coverage`),
-  // 资产覆盖图：范围内全部资产 + 连接用的根域名/公司节点，含 tested/in_scope。
+  // 组件覆盖图：组件类型分组 → 组件，两层，含 tested/in_scope/statuspe。
   taskCoverageGraph: (id: string) => get<CoverageGraphData>(`/tasks/${id}/coverage-graph`),
   startTopologyMapping: (id: string) =>
     post<{ status: string; agent_key: string; conversation_id: number }>(`/tasks/${id}/topology-mapping`, {}),
@@ -670,17 +721,7 @@ export const api = {
   deleteConstraint: (id: string, constraintId: string) =>
     del<{ ok: boolean }>(`/tasks/${id}/constraints/${constraintId}`),
 
-  // ---- 任务级资产拦截/允许规则（总览）----
-  taskInterceptRules: (id: string) =>
-    get<{ rules: AssetInterceptRule[] | null }>(`/tasks/${id}/intercept-rules`).then((r) => arr(r.rules)),
-  createTaskInterceptRule: (id: string, rule: AssetInterceptRuleInput) =>
-    post<AssetInterceptRule>(`/tasks/${id}/intercept-rules`, rule),
-  updateTaskInterceptRule: (id: string, ruleId: number, rule: AssetInterceptRuleInput) =>
-    put<AssetInterceptRule>(`/tasks/${id}/intercept-rules/${ruleId}`, rule),
-  deleteTaskInterceptRule: (id: string, ruleId: number) =>
-    del<{ deleted: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}`),
-  toggleTaskInterceptRule: (id: string, ruleId: number, enabled: boolean) =>
-    post<{ ok: boolean; enabled: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}/toggle`, { enabled }),
+  // ---- 任务测试范围（总览）----
 
   // 本任务测试范围列表（含继承自来源任务的范围）。
   taskScope: (id: string) => get<{ scope: TaskScopeRow[] }>(`/tasks/${id}/scope`),
@@ -689,8 +730,9 @@ export const api = {
     post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
   // 删除本任务的一条测试范围。
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
-  // 某资产在本任务里关联的意图 / 事实 / 发现（覆盖图节点抽屉用）。
-  taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
+  // 某组件在本任务里关联的意图 / 事实 / 发现（覆盖图节点抽屉用）。
+  taskComponentRefs: (id: string, componentId: number) =>
+    get<CoverageComponentRefs>(`/tasks/${id}/component-refs?component_id=${componentId}`),
 
   taskFiles: (id: string, path = "") => get<TaskFileListing>(`/tasks/${id}/files?path=${encodeURIComponent(path)}`),
   taskFilesAll: (id: string) => get<TaskFileListing>(`/tasks/${id}/files/all`),
@@ -726,6 +768,46 @@ export const api = {
     post<{ ok: boolean; path: string }>(`/workspace/write`, { path, content }),
   workspaceMkdir: (path: string) => post<{ ok: boolean; path: string }>(`/workspace/mkdir`, { path }),
   workspaceDelete: (path: string) => del<{ ok: boolean }>(`/workspace/delete?path=${encodeURIComponent(path)}`),
+  // 固件走独立上传入口：直接落到 tasks/<id>/firmware/，后端算 sha256 并登记 kind=firmware 范围。
+  uploadFirmware: async (id: string, file: File, meta?: { vendor?: string; version?: string }) => {
+    if (MOCK) {
+      return {
+        name: file.name,
+        sha256: "0".repeat(64),
+        size: file.size,
+        path: `tasks/${id}/firmware/${file.name}`,
+        scope_id: 0,
+        reused: false,
+      };
+    }
+    const fd = new FormData();
+    fd.append("file", file);
+    if (meta?.vendor) fd.append("vendor", meta.vendor);
+    if (meta?.version) fd.append("version", meta.version);
+    const token = getToken();
+    const r = await apiFetch(`/api/tasks/${id}/firmware`, {
+      method: "POST",
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: fd,
+    });
+    if (!r.ok) {
+      const msg = await r.text().catch(() => "");
+      throw new Error(msg || `固件上传失败: ${r.status}`);
+    }
+    return r.json() as Promise<{
+      name: string;
+      sha256: string;
+      size: number;
+      path: string;
+      scope_id: number;
+      reused?: boolean;
+      vendor?: string;
+      version?: string;
+      meta_source?: string;
+      vendor_applied?: boolean;
+      version_applied?: boolean;
+    }>;
+  },
   workspaceUpload: async (dir: string, files: File[]) => {
     if (MOCK) return { uploaded: files.length };
     const fd = new FormData();
@@ -763,43 +845,143 @@ export const api = {
     URL.revokeObjectURL(objUrl);
   },
 
-  // ---- assets ----
-  // Server-side paginated: pass limit/offset, get back the page + full match total.
-  assets: (type = "", limit = 50, offset = 0) =>
-    get<{ count: number; total: number; assets: Asset[] }>(`/assets?type=${type}&limit=${limit}&offset=${offset}`).then(
-      (r) => ({ assets: r?.assets ?? [], total: r?.total ?? r?.count ?? 0 }),
+  // ---- components（组件库：固件解包出来的可指认组件） ----
+  // 服务端分页：传 limit/offset，拿回这一页 + 命中总数。
+  components: (type = "", status = "", firmware = "", limit = 50, offset = 0) =>
+    get<{ count: number; total: number; components: Component[] }>(
+      `/components?type=${encodeURIComponent(type)}${status ? `&status=${encodeURIComponent(status)}` : ""}${firmware ? `&firmware=${encodeURIComponent(firmware)}` : ""}&limit=${limit}&offset=${offset}`,
+    ).then((r) => ({ components: r?.components ?? [], total: r?.total ?? r?.count ?? 0 })),
+  searchComponents: (dsl: string, type = "", status = "", firmware = "", limit = 50, offset = 0) =>
+    get<{ count: number; total: number; components: Component[] }>(
+      `/components?dsl=${encodeURIComponent(dsl)}${type ? `&type=${encodeURIComponent(type)}` : ""}${status ? `&status=${encodeURIComponent(status)}` : ""}${firmware ? `&firmware=${encodeURIComponent(firmware)}` : ""}&limit=${limit}&offset=${offset}`,
+    ).then((r) => ({ components: r?.components ?? [], total: r?.total ?? r?.count ?? 0 })),
+  componentCounts: (taskId = "") =>
+    get<Record<string, number>>(`/components/counts${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ""}`),
+  // 按挖掘状态汇总（pending/running/completed/ignored），不受分页影响。
+  // 按固件 sha256 汇总（组件页固件筛选下拉）
+  componentFirmwareCounts: (taskId = "") =>
+    get<Record<string, number>>(
+      `/components/counts?by=firmware${taskId ? `&task_id=${encodeURIComponent(taskId)}` : ""}`,
     ),
-  searchAssets: (dsl: string, type = "", limit = 50, offset = 0) =>
-    get<{ count: number; total: number; assets: Asset[] }>(
-      `/assets?dsl=${encodeURIComponent(dsl)}${type ? `&type=${encodeURIComponent(type)}` : ""}&limit=${limit}&offset=${offset}`,
-    ).then((r) => ({ assets: r?.assets ?? [], total: r?.total ?? r?.count ?? 0 })),
-  assetCounts: (taskId = "") =>
-    get<Record<string, number>>(`/assets/counts${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ""}`),
-  deleteAssets: (ids: number[]) =>
-    http<{ deleted: number }>("/assets", { method: "DELETE", body: JSON.stringify({ ids }) }),
-  // task-scoped view of the same endpoint — server-side paginated like `assets`
-  taskAssets: (taskId: string, type = "", limit = 50, offset = 0) =>
-    get<{ count: number; total: number; assets: Asset[] }>(
-      `/assets?task_id=${encodeURIComponent(taskId)}&type=${encodeURIComponent(type)}&limit=${limit}&offset=${offset}`,
-    ).then((r) => ({ assets: r?.assets ?? [], total: r?.total ?? r?.count ?? 0 })),
-  // DSL search scoped to a task — the backend forces the task_id filter, so it
-  // always stays within that task's assets (same DSL grammar as `searchAssets`).
-  searchTaskAssets: (taskId: string, dsl: string, type = "", limit = 50, offset = 0) =>
-    get<{ count: number; total: number; assets: Asset[] }>(
-      `/assets?task_id=${encodeURIComponent(taskId)}&dsl=${encodeURIComponent(dsl)}&type=${encodeURIComponent(type)}&limit=${limit}&offset=${offset}`,
-    ).then((r) => ({ assets: r?.assets ?? [], total: r?.total ?? r?.count ?? 0 })),
-  attachTaskAssets: (taskId: string, assetIds: number[], sourceSummary: string) =>
-    post<TaskAssetMutation>(`/tasks/${taskId}/assets`, {
-      asset_ids: assetIds,
+  componentStatusCounts: (taskId = "") =>
+    get<Record<string, number>>(
+      `/components/counts?by=status${taskId ? `&task_id=${encodeURIComponent(taskId)}` : ""}`,
+    ),
+  // 手工登记（组件页「新增组件」；不带 task_id 时只进组件库，不挂任务）
+  insertComponents: (body: {
+    task_id?: number;
+    components?: {
+      type: string;
+      component_name: string;
+      version?: string;
+      vendor?: string;
+      binary_path?: string;
+      config_path?: string;
+      started_by?: string;
+      port?: number;
+      notes?: string;
+      firmware_sha256?: string;
+    }[];
+  }) => post<{ inserted: number; updated: number; ids: number[] }>("/components", body),
+  deleteComponents: (ids: number[]) =>
+    http<{ deleted: number }>("/components", { method: "DELETE", body: JSON.stringify({ ids }) }),
+  // taskId 非空时后端按任务守卫（组件必须在该任务范围内）
+  setComponentStatus: (ids: number[], status: ComponentStatus, taskId = "") =>
+    Promise.all(
+      ids.map((id) =>
+        post<{ ok: boolean }>(`/components/${id}/status`, {
+          status,
+          ...(taskId ? { task_id: Number(taskId) } : {}),
+        }),
+      ),
+    ),
+  // 批量改状态：一次请求、一条 UPDATE
+  setComponentsStatus: (ids: number[], status: ComponentStatus, taskId = "") =>
+    post<{ ok: boolean; status: ComponentStatus; changed: number; requested: number }>("/components/status", {
+      ids,
+      status,
+      ...(taskId ? { task_id: Number(taskId) } : {}),
+    }),
+  // 任务视角：同一接口带 task_id
+  // PoC 文本内容（弹框渲染用）
+  taskPocContent: (taskId: string, name: string) =>
+    get<PocFileContent>(`/tasks/${encodeURIComponent(taskId)}/poc/${encodeURIComponent(name)}/content`),
+  // 单个 PoC 文件的取回地址（inline=1 走浏览器内文本预览，否则下载）
+  taskPocFileUrl: (taskId: string, name: string, inline = false) =>
+    `/api/tasks/${encodeURIComponent(taskId)}/poc/${encodeURIComponent(name)}${inline ? "?inline=1" : ""}`,
+  // 任务 PoC 目录（save_poc 落盘的文件 + 被哪些漏洞引用）
+  taskPocFiles: (taskId: string) =>
+    get<{ dir: string; files: PocFileEntry[] }>(`/tasks/${encodeURIComponent(taskId)}/poc`).then((r) => ({
+      dir: r?.dir ?? "",
+      files: r?.files ?? [],
+    })),
+  taskComponents: (taskId: string, type = "", status = "", firmware = "", limit = 50, offset = 0) =>
+    get<{ count: number; total: number; components: Component[] }>(
+      `/components?task_id=${encodeURIComponent(taskId)}&type=${encodeURIComponent(type)}${status ? `&status=${encodeURIComponent(status)}` : ""}${firmware ? `&firmware=${encodeURIComponent(firmware)}` : ""}&limit=${limit}&offset=${offset}`,
+    ).then((r) => ({ components: r?.components ?? [], total: r?.total ?? r?.count ?? 0 })),
+  searchTaskComponents: (taskId: string, dsl: string, type = "", status = "", firmware = "", limit = 50, offset = 0) =>
+    get<{ count: number; total: number; components: Component[] }>(
+      `/components?task_id=${encodeURIComponent(taskId)}&dsl=${encodeURIComponent(dsl)}&type=${encodeURIComponent(type)}${status ? `&status=${encodeURIComponent(status)}` : ""}${firmware ? `&firmware=${encodeURIComponent(firmware)}` : ""}&limit=${limit}&offset=${offset}`,
+    ).then((r) => ({ components: r?.components ?? [], total: r?.total ?? r?.count ?? 0 })),
+  attachTaskComponents: (taskId: string, componentIds: number[], sourceSummary: string) =>
+    post<TaskComponentMutation>(`/tasks/${taskId}/components`, {
+      component_ids: componentIds,
       source_summary: sourceSummary,
     }),
-  registerTaskAssetScopes: (taskId: string, scope: CompanyScopeRule[]) =>
-    post<TaskAssetScopeMutation>(`/tasks/${taskId}/assets`, { scope }),
-  detachTaskAsset: (taskId: string, assetId: number) => del<{ detached: number }>(`/tasks/${taskId}/assets/${assetId}`),
-  taskIntentAssets: (taskId: string) =>
-    get<{ assets: IntentAsset[] }>(`/tasks/${taskId}/intent-assets`).then((r) => arr(r.assets)),
+  // 反编译（IDA 无头 + INP）：任务内按组件批量导出 / 单文件导出，产物落任务目录。
+  decompileCreate: (taskId: string, body: { component_ids?: number[]; binary_path?: string }) =>
+    post<{
+      jobs: { id: number; component_id?: number | null; status: DecompileStatus; reused: boolean }[];
+      skipped?: string[];
+    }>(`/tasks/${encodeURIComponent(taskId)}/decompile`, body),
+  decompileTaskJobs: (taskId: string) =>
+    get<{ jobs: DecompileJob[] }>(`/tasks/${encodeURIComponent(taskId)}/decompile/jobs`).then((r) => ({
+      jobs: r?.jobs ?? [],
+    })),
+  decompileJobs: (taskId?: string, status = "") =>
+    get<{ jobs: DecompileJob[] }>(
+      `/decompile/jobs?${taskId ? `task_id=${encodeURIComponent(taskId)}&` : ""}${status ? `status=${encodeURIComponent(status)}` : ""}`,
+    ).then((r) => ({ jobs: r?.jobs ?? [] })),
+  decompileJob: (jobId: number | string) =>
+    get<DecompileJobDetail>(`/decompile/jobs/${encodeURIComponent(String(jobId))}`),
+  decompileCancel: (jobId: number | string) =>
+    post<{ ok: boolean; status: DecompileStatus }>(`/decompile/jobs/${encodeURIComponent(String(jobId))}/cancel`),
+  decompileRetry: (jobId: number | string) =>
+    post<DecompileJob>(`/decompile/jobs/${encodeURIComponent(String(jobId))}/retry`),
+  decompileDelete: (jobId: number | string) =>
+    del<{ ok: boolean }>(`/decompile/jobs/${encodeURIComponent(String(jobId))}`),
+  decompileFunctions: (jobId: number | string, q = "", page = 1, limit = 200) =>
+    get<{ total: number; page: number; limit: number; items: DecompileFunc[] }>(
+      `/decompile/jobs/${encodeURIComponent(String(jobId))}/functions?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`,
+    ).then((r) => ({ total: r?.total ?? 0, page: r?.page ?? 1, limit: r?.limit ?? limit, items: r?.items ?? [] })),
+  decompileCode: (jobId: number | string, addr: string) =>
+    get<DecompileCode>(`/decompile/jobs/${encodeURIComponent(String(jobId))}/code/${encodeURIComponent(addr)}`),
+  // 人的操作：允许覆盖（同 sha 的所有固件行一起改）；任务还没固件时暂存。
+  setTaskFirmwareMeta: (id: string, body: { vendor?: string; version?: string }) =>
+    put<{
+      sha256: string;
+      vendor: string;
+      version: string;
+      meta_source?: string;
+      pending: boolean;
+      message?: string;
+    }>(`/tasks/${encodeURIComponent(id)}/firmware-meta`, body),
+  decompileNames: (jobId: number | string) =>
+    get<{ names: string[] }>(`/decompile/jobs/${encodeURIComponent(String(jobId))}/names`).then((r) => ({
+      names: r?.names ?? [],
+    })),
+  decompileLog: (jobId: number | string) =>
+    get<{ status: DecompileStatus; log: string }>(`/decompile/jobs/${encodeURIComponent(String(jobId))}/log`),
+  decompileSearch: (jobId: number | string, q: string) =>
+    get<{ items: DecompileSearchHit[] }>(
+      `/decompile/jobs/${encodeURIComponent(String(jobId))}/search?q=${encodeURIComponent(q)}`,
+    ).then((r) => ({ items: r?.items ?? [] })),
+  detachTaskComponent: (taskId: string, componentId: number) =>
+    del<{ detached: number }>(`/tasks/${taskId}/components/${componentId}`),
+  taskIntentComponents: (taskId: string) =>
+    get<{ components: IntentComponent[] }>(`/tasks/${taskId}/intent-components`).then((r) => arr(r.components)),
 
-  // ---- companies (企业 + 资产范围；归属唯一来源) ----
+  // ---- companies (企业 + 范围；企业模块暂时保留) ----
   companies: () => get<Company[]>("/companies").then(arr),
   createCompany: (name: string, scope: CompanyScopeRule[]) =>
     post<{ id: number; created: boolean; scope_added?: number; scope_invalid?: number; scope_errors?: string[] }>(
@@ -820,10 +1002,10 @@ export const api = {
       reason,
       reset: true,
     }),
-  deleteCompany: (id: number, deleteAssets = false) =>
-    http<{ deleted: number; assets_deleted: number }>(`/companies/${id}`, {
+  deleteCompany: (id: number, deleteComponents = false) =>
+    http<{ deleted: number; components_deleted: number }>(`/companies/${id}`, {
       method: "DELETE",
-      body: JSON.stringify({ delete_assets: deleteAssets }),
+      body: JSON.stringify({ delete_components: deleteComponents }),
     }),
 
   // ---- exploration (per task) ----
@@ -841,10 +1023,10 @@ export const api = {
     p.set("limit", String(q.pageSize));
     return get<FindingGroupsPage>(`/exploration/findings/groups?${p.toString()}`);
   },
-  // findingAssetTree 取「按资产」视图的左侧树:只含有发现的资产及其祖先,
-  // 节点带子树聚合计数。不分页——树是导航结构,一次取完。
-  findingAssetTree: (q: Omit<FindingQuery, "page" | "pageSize">) =>
-    get<FindingAssetTree>(`/exploration/findings/asset-tree?${findingFilterParams(q).toString()}`),
+  // findingComponentTree 取「按组件」视图的左侧树:组件类型 → 组件，
+  // 节点带命中漏洞数。不分页——树是导航结构,一次取完。
+  findingComponentTree: (q: Omit<FindingQuery, "page" | "pageSize">) =>
+    get<FindingComponentTree>(`/exploration/findings/component-tree?${findingFilterParams(q).toString()}`),
 
   findingCases: (q: FindingQuery, originalRows = false) => {
     const p = findingFilterParams(q);
@@ -890,7 +1072,7 @@ export const api = {
   // exportFindings 触发发现页导出并下载文件。scope=selected 时传 ids(finding_id 列表);
   // scope=filtered 时传当前筛选(沿用 FindingQuery 的筛选字段);scope=all 忽略筛选。
   exportFindings: async (opts: {
-    format: "md-single" | "md-zip" | "csv" | "json";
+    format: "md-single" | "md-zip" | "csv" | "json" | "zip";
     scope: "filtered" | "all" | "selected";
     filters?: Omit<FindingQuery, "page" | "pageSize">;
     ids?: string[];
@@ -923,6 +1105,44 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(url);
   },
+  // findingArtifacts 拉漏洞的产物清单(format=manifest,不下载文件),弹框据此渲染勾选项。
+  findingArtifacts: async (ids: string | string[]): Promise<FindingArtifactSet[]> => {
+    const list = Array.isArray(ids) ? ids : [ids];
+    const p = new URLSearchParams({ format: "manifest", scope: "selected", ids: list.join(",") });
+    const res = await get<{ generated_at: string; findings: FindingArtifactSet[] }>(
+      `/exploration/findings/export?${p.toString()}`,
+    );
+    return res.findings ?? [];
+  },
+  // downloadFindingArtifacts 按勾选项下载产物包:一个 finding 一个 zip,批量时外层再打一层。
+  // files 是逐文件勾选的产物条目名（如 "poc/x.py" / "videos/3-terminal-31s.mp4"），
+  // 传了就只打这些文件；不传 = items 里各类别的全部文件。
+  downloadFindingArtifacts: async (ids: string | string[], items: FindingArtifactKey[], files?: string[]) => {
+    const list = Array.isArray(ids) ? ids : [ids];
+    const p = new URLSearchParams({ format: "zip", scope: "selected", ids: list.join(",") });
+    if (items.length > 0) p.set("items", items.join(","));
+    if (files && files.length > 0) p.set("files", files.join(","));
+    const r = await apiFetch(`/api/exploration/findings/export?${p.toString()}`, { headers: authHeaders() });
+    if (!r.ok) {
+      let msg = `下载失败: ${r.status}`;
+      try {
+        const j = (await r.json()) as { error?: string };
+        if (j?.error) msg = j.error;
+      } catch {
+        // 非 JSON 错误体:保留状态码文案
+      }
+      throw new Error(msg);
+    }
+    await saveBlobResponse(r, `findings-${Date.now()}.zip`);
+  },
+  // ---- 判重审计 ----
+  // auditFinding 把单条漏洞强制送审(忽略 audited_at);auditTaskFindings 把整任务在
+  // 处理的漏洞按批送审;auditTaskStatus 取队列进度,供页面轮询展示。
+  auditFinding: (id: string) => post<{ queued: boolean; finding_id: number }>(`/exploration/findings/${id}/audit`),
+  auditTaskFindings: (taskId: string) =>
+    // note: 幂等分支会返回 note="该任务已在判重中"，页面据此换文案。
+    post<{ queued: number; note?: string }>(`/tasks/${taskId}/audit`),
+  auditTaskStatus: (taskId: string) => get<AuditQueueStatus>(`/tasks/${taskId}/audit/status`),
   getFinding: (id: string, contextTaskId?: string) =>
     get<Finding>(
       `/exploration/findings/${id}${contextTaskId ? `?context_task=${encodeURIComponent(contextTaskId)}` : ""}`,
@@ -1030,7 +1250,7 @@ export const api = {
         ...(f.query?.trim() ? { q: f.query.trim() } : {}),
         ...(f.from ? { from: f.from } : {}),
         ...(f.to ? { to: f.to } : {}),
-        ...(f.assetScope ? { asset_scope: f.assetScope } : {}),
+        ...(f.componentScope ? { component_scope: f.componentScope } : {}),
       };
     }
     return del<{ deleted: number }>("/exploration/findings", body);
@@ -1041,6 +1261,11 @@ export const api = {
     ),
   activeFindingRetests: () =>
     get<{ retests: ActiveFindingRetest[] }>("/exploration/findings/retests/active").then((r) => arr(r.retests)),
+  // deleteFindingRetest 硬删一条复测记录及其录屏文件、复测会话与转录（人侧专用，不可恢复）。
+  deleteFindingRetest: (retestId: number) =>
+    del<{ deleted: number; recordings: number; bytes: number; conversation_deleted: boolean; warnings?: string[] }>(
+      `/exploration/finding-retests/${retestId}`,
+    ),
   startFindingRetest: (id: string, notes: string) =>
     post<{ retest: FindingRetest; created: boolean }>(`/exploration/findings/${encodeURIComponent(id)}/retests`, {
       notes,
@@ -1079,7 +1304,7 @@ export const api = {
       size: r.size ?? query.size ?? 20,
       edges: arr(r.edges),
       refs: r.refs ?? {},
-      assets: r.assets ?? {},
+      components: r.components ?? {},
     }));
   },
   activity: (task?: string, opts?: { intent?: string; since?: number; limit?: number }) => {
@@ -1131,7 +1356,7 @@ export const api = {
     get<{ sessions: { seq: number; created_at: string }[]; current: number }>(
       `/exploration/main-sessions${tq(task)}`,
     ).then((r) => ({ sessions: arr(r.sessions), current: r.current ?? 0 })),
-  // Start a fresh main-agent session segment (does not touch the task's graph/assets/goal).
+  // Start a fresh main-agent session segment (does not touch the task's graph/components/goal).
   newMainSession: (task: string) =>
     post<{ seq: number; created_at: string; current: number }>(`/exploration/main-session/new${tq(task)}`),
 
@@ -1564,35 +1789,6 @@ export const api = {
   mcpTools: (id: number) => get<{ tools: MCPTool[] }>(`/mcp/${id}/tools`).then((r) => arr(r.tools)),
   refreshMcpServer: (id: number) => post<{ tools: MCPTool[] }>(`/mcp/${id}/refresh`, {}).then((r) => arr(r.tools)),
 
-  // ---- 资产同步 (ScopeSentry 数据源) ----
-  ssStatus: () =>
-    get<{ exists: boolean; configured: boolean; enabled: boolean; reachable: boolean; url?: string; tools: string[] }>(
-      "/sync/scopesentry/status",
-    ),
-  ssDatasource: (body: { url?: string; api_key?: string }) =>
-    post<{ id: number; enabled: boolean }>("/sync/scopesentry/datasource", body),
-  ssProjects: (page = 1, size = 50, search = "") =>
-    get<{ projects: SSProject[]; tag: Record<string, number> }>(
-      `/sync/scopesentry/projects?page=${page}&size=${size}${search ? `&search=${encodeURIComponent(search)}` : ""}`,
-    ).then((r) => ({ projects: arr(r.projects), tag: r.tag ?? {} })),
-  ssTasks: (page = 1, size = 50, search = "") =>
-    get<{ tasks: SSTask[] }>(
-      `/sync/scopesentry/tasks?page=${page}&size=${size}${search ? `&search=${encodeURIComponent(search)}` : ""}`,
-    ).then((r) => arr(r.tasks)),
-  ssSync: (body: {
-    dimension: "project" | "task";
-    targets: string[];
-    asset_types: string[];
-    create_company?: boolean;
-    page_size?: number;
-  }) =>
-    post<{
-      synced: Record<string, number>;
-      companies: string[] | null;
-      warnings: string[] | null;
-      errors: string[] | null;
-    }>("/sync/scopesentry/sync", body),
-
   // ---- skills (文件系统) ----
   skills: () => get<{ skills: SkillItem[] }>("/skills").then((r) => arr(r.skills)),
   createSkill: (s: {
@@ -1656,16 +1852,6 @@ export const api = {
   deleteInterceptRule: (id: number) => del<{ deleted: number }>(`/intercept/rules/${id}`),
   toggleInterceptRule: (id: number, enabled: boolean) =>
     post<{ ok: boolean; enabled: boolean }>(`/intercept/rules/${id}/toggle`, { enabled }),
-
-  // ---- asset intercept rules（资产拦截：全局黑名单） ----
-  assetInterceptRules: () => get<{ rules: AssetInterceptRule[] }>("/asset-intercept/rules").then((r) => arr(r.rules)),
-  createAssetInterceptRule: (rule: Pick<AssetInterceptRule, "enabled" | "kind" | "pattern" | "note">) =>
-    post<AssetInterceptRule>("/asset-intercept/rules", rule),
-  updateAssetInterceptRule: (id: number, rule: Pick<AssetInterceptRule, "enabled" | "kind" | "pattern" | "note">) =>
-    put<AssetInterceptRule>(`/asset-intercept/rules/${id}`, rule),
-  deleteAssetInterceptRule: (id: number) => del<{ deleted: number }>(`/asset-intercept/rules/${id}`),
-  toggleAssetInterceptRule: (id: number, enabled: boolean) =>
-    post<{ ok: boolean; enabled: boolean }>(`/asset-intercept/rules/${id}/toggle`, { enabled }),
 
   // ---- intercept pending (ask) ----
   interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),

@@ -16,16 +16,15 @@ const maxTaskTemplateRequestBytes = 512 << 10
 
 // taskTemplateRequest uses pointers so PATCH can distinguish omitted fields from
 // explicit empty values. Empty values are still rejected by the DB validator.
-// category_id / intercept_rules presence is detected via the raw key set (see
+// category_id / remark / worker_count presence is detected via the raw key set (see
 // decodeTaskTemplateRequest) so a PATCH can clear category to null.
 type taskTemplateRequest struct {
-	Name           *string                `json:"name"`
-	Description    *string                `json:"description"`
-	Goal           *string                `json:"goal"`
-	Remark         *string                `json:"remark"`
-	CategoryID     *int64                 `json:"category_id"`
-	InterceptRules []taskInterceptRuleReq `json:"intercept_rules"`
-	WorkerCount    *int                   `json:"worker_count"`
+	Name        *string `json:"name"`
+	Description *string `json:"description"`
+	Goal        *string `json:"goal"`
+	Remark      *string `json:"remark"`
+	CategoryID  *int64  `json:"category_id"`
+	WorkerCount *int    `json:"worker_count"`
 }
 
 // decodeTaskTemplateRequest decodes the body into req and returns the set of
@@ -134,23 +133,17 @@ func (s *Server) pgCreateTaskTemplate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	rules, err := buildTaskInterceptRules(req.InterceptRules)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "拦截/允许规则无效："+err.Error())
-		return
-	}
 	workerCount := 0
 	if req.WorkerCount != nil {
 		workerCount = *req.WorkerCount
 	}
 	template, err := pg.CreateTaskTemplate(db.TaskTemplateInput{
-		Name:           stringValue(req.Name),
-		Description:    stringValue(req.Description),
-		Goal:           stringValue(req.Goal),
-		Remark:         stringValue(req.Remark),
-		CategoryID:     req.CategoryID,
-		InterceptRules: rules,
-		WorkerCount:    workerCount,
+		Name:        stringValue(req.Name),
+		Description: stringValue(req.Description),
+		Goal:        stringValue(req.Goal),
+		Remark:      stringValue(req.Remark),
+		CategoryID:  req.CategoryID,
+		WorkerCount: workerCount,
 	})
 	if err != nil {
 		writeTaskTemplateErr(w, err)
@@ -179,11 +172,10 @@ func (s *Server) pgUpdateTaskTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, catPresent := present["category_id"]
-	_, rulesPresent := present["intercept_rules"]
 	_, remarkPresent := present["remark"]
 	_, workerPresent := present["worker_count"]
-	if req.Name == nil && req.Description == nil && req.Goal == nil && !catPresent && !rulesPresent && !remarkPresent && !workerPresent {
-		writeErr(w, http.StatusBadRequest, "至少需要提供 name、description、goal、remark、category_id、intercept_rules 或 worker_count")
+	if req.Name == nil && req.Description == nil && req.Goal == nil && !catPresent && !remarkPresent && !workerPresent {
+		writeErr(w, http.StatusBadRequest, "至少需要提供 name、description、goal、remark、category_id 或 worker_count")
 		return
 	}
 	patch := db.TaskTemplatePatch{Name: req.Name, Description: req.Description, Goal: req.Goal}
@@ -198,15 +190,6 @@ func (s *Server) pgUpdateTaskTemplate(w http.ResponseWriter, r *http.Request) {
 	if catPresent {
 		patch.SetCategoryID = true
 		patch.CategoryID = req.CategoryID
-	}
-	if rulesPresent {
-		rules, err := buildTaskInterceptRules(req.InterceptRules)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, "拦截/允许规则无效："+err.Error())
-			return
-		}
-		patch.SetInterceptRules = true
-		patch.InterceptRules = rules
 	}
 	if workerPresent {
 		n := 0

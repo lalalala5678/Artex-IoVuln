@@ -4,15 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// compactIntents distills intents to {id, summary, state, asset_ids, parents,
+// compactIntents distills intents to {id, summary, state, component_ids, parents,
 // yields} so the planner sees both the direction and its LINEAGE — parents (the
 // upstream nodes it derived from: facts/intents/findings) and yields (the facts/
 // findings it produced) — without pulling full payloads. parentsOf/yieldsOf are
@@ -23,19 +25,25 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 		var p map[string]any
 		_ = json.Unmarshal(n.Payload, &p)
 		m := map[string]any{"id": n.ID, "summary": p["summary"], "state": n.State}
+		// blocked_reason：planner 需要它来区分"真的没跑成"（llm_quota_exhausted / 普通
+		// blocked）。done 行上的备注（experience_missing）刻意不给 planner 看——那是审计
+		// 痕迹，不是要它派的活。只对非 done 输出，也避免给每条意图多塞一个空字段。
+		if n.BlockedReason != "" && n.State != "done" {
+			m["blocked_reason"] = n.BlockedReason
+		}
 		if n.Inherited {
 			m["source_task_id"] = n.SourceTaskID
 			m["inherited"] = true
 		}
-		// asset_ids is the structured "which assets this direction covers" signal for
+		// component_ids is the structured "which components this direction covers" signal for
 		// dedup; fall back to legacy payload keys (target_ids plural, then target_id
 		// single) so intents stored before the rename still surface their anchors.
-		if tg, ok := p["asset_ids"]; ok && tg != nil {
-			m["asset_ids"] = tg
+		if tg, ok := p["component_ids"]; ok && tg != nil {
+			m["component_ids"] = tg
 		} else if tg, ok := p["target_ids"]; ok && tg != nil {
-			m["asset_ids"] = tg
+			m["component_ids"] = tg
 		} else if tg, ok := p["target_id"]; ok && tg != nil && tg != "" {
-			m["asset_ids"] = []any{tg}
+			m["component_ids"] = []any{tg}
 		}
 		if ps := parentsOf[n.ID]; len(ps) > 0 {
 			m["parents"] = ps // 上游：本意图派生自哪些节点（多个事实可共同产生一个意图）
@@ -48,28 +56,37 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 	return out
 }
 
-// ToolSet exposes the PG-backed dual graph (asset + exploration) to an LLM agent.
+// ToolSet exposes the PG-backed dual graph (component + exploration) to an LLM agent.
 // One ToolSet is created per planner/worker run; per-run signals live here.
 type ToolSet struct {
 	findingRecorder FindingRecorder
-	as              *db.AssetStore   // asset store (optional; nil = asset tools not available)
-	cs              *db.CompanyStore // company store (optional)
+	as              *db.ComponentStore // component store (optional; nil = component tools not available)
+	cs              *db.CompanyStore   // company store (optional)
 	ts              *db.ExplorationStore
 	worker          string
-	taskID          int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
+	taskID          int64  // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
+	dataDir         string // 数据根目录（tasks/<id>/poc 的父级）；空 = 文件类工具不可用
 	// coverageDisabled mirrors tasks.coverage_enabled=false. Stored inverted so the
 	// zero value (all existing ToolSet constructions) means ENABLED — matching the
 	// DB default (true). When true: graphOverviewData drops the coverage block, the
-	// auto-scope hook (insertAssets) is skipped, and add_task_scope/list_untested_assets
+	// auto-scope hook (insertComponents) is skipped, and add_task_scope/list_untested_components
 	// are filtered out of the agent's tool list. The scope field stays regardless.
 	coverageDisabled bool
-	// ownerNode is the exploration node that writes attach to: assets this run
-	// touches get anchored to it as lineage/provenance (NOT visibility — the asset
+	// ownerNode is the exploration node that writes attach to: components this run
+	// touches get anchored to it as lineage/provenance (NOT visibility — the component
 	// graph is global and shared). Worker = its claimed intent; planner = begin root.
 	ownerNode int64
 	GoalMet   bool
 	Reason    string
 	writes    WriteCounts
+	// prov is the task's LLM provider, injected so read_experience can distill the
+	// task's stored experience. It must be the llmrec-wrapped provider the worker
+	// itself runs on: that is what meters the call into llm_usage and shares the
+	// task's profile failover. nil = the tool reports unavailable.
+	prov llm.Provider
+	// expReads counts read_experience calls in this run — a per-run budget, because
+	// each call is a real (billed) model call and a worker can otherwise loop on it.
+	expReads int
 	// killWork, if set, terminates a running work by intent id (engine callback,
 	// wired by the planner). nil = the kill_work tool reports unavailable.
 	killWork func(intentID int64) error
@@ -77,9 +94,11 @@ type ToolSet struct {
 	// intent id (engine callback, wired by the planner): the worker injects it before
 	// its next tool call and re-plans, without being killed. nil = tool unavailable.
 	steerWork func(intentID int64, msg string) error
-	// enrich, if set, receives async auto-completion triggers (DNS resolve for a
-	// domain, HTTP probe for a site). nil = no engine enrichment.
-	enrich EnrichTrigger
+	// auditDB / auditState 只在 auditor 角色上注入：批量读漏洞原文（按 finding id，
+	// 不走节点）、以及本批次的归位状态（哪些 id 已经合并或判过不同）。
+	auditDB     *db.DB
+	auditState  *auditBatchState
+	auditSource string // 本批触发来源（finding/manual_one/edit_evidence…），只用于写库留痕
 	// notify, if set, wakes the task's planner after a graph change that should be
 	// re-planned promptly (currently: a new hint). nil = no wake (the hint is still
 	// stored and read on the next round triggered by other events). debounced.
@@ -126,34 +145,38 @@ func (t *ToolSet) SetResumeTask(fn func()) { t.resumeTask = fn }
 // that hold the task handle (main-agent chat, cross-task orchestration).
 func (t *ToolSet) SetNotify(fn func()) { t.notify = fn }
 
+// SetProvider wires the LLM provider used by read_experience. Pass the task's own
+// provider (the llmrec-wrapped one the worker runs on): that way the retrieval call
+// is metered into llm_usage, lands in the task's transcript, and inherits profile
+// failover instead of duplicating any of that here.
+func (t *ToolSet) SetProvider(p llm.Provider) { t.prov = p }
+
 // SetNotifyFinding wires the finding-wake callback (see ToolSet.notifyFinding).
 func (t *ToolSet) SetNotifyFinding(fn func(int64, string)) { t.notifyFinding = fn }
 
-// EnrichTrigger is the enrichment engine seen from the tool layer (see package
-// enrich). Kept as an interface here to avoid coupling agent → enrich.
-type EnrichTrigger interface {
-	ResolveDomain(id int64, host string)
-	ProbeSite(id int64, url string)
-}
-
 // WriteCounts breaks down what a worker persisted this run, by node kind, so the
-// engine can log an accurate "wrote back" summary instead of lumping assets and
-// findings under "facts" (record_fact → Facts, insert_assets → Assets,
+// engine can log an accurate "wrote back" summary instead of lumping components and
+// findings under "facts" (record_fact → Facts, insert_components → Components,
 // report_finding → Findings; each element of a batch counts once).
 type WriteCounts struct {
 	Intelligence int
 	Facts        int
-	Assets       int
+	Components   int
 	Findings     int
+	// Experience counts write_experience calls this run. It is deliberately NOT part
+	// of Total(): Total answers "did this run persist exploration output at all", and
+	// an experience note is bookkeeping, not a finding. Whether the note actually
+	// landed is always read back from intent.experience, never from this counter.
+	Experience int
 }
 
 // Total is every node persisted this run, regardless of kind — the
 // "explored but persisted nothing" signal (Total == 0).
-func (w WriteCounts) Total() int { return w.Facts + w.Assets + w.Findings + w.Intelligence }
+func (w WriteCounts) Total() int { return w.Facts + w.Components + w.Findings + w.Intelligence }
 
-// String renders the per-kind breakdown for logs, e.g. "事实1 资产25 漏洞0".
+// String renders the per-kind breakdown for logs, e.g. "事实1 组件25 漏洞0".
 func (w WriteCounts) String() string {
-	summary := fmt.Sprintf("事实%d 资产%d 漏洞%d", w.Facts, w.Assets, w.Findings)
+	summary := fmt.Sprintf("事实%d 组件%d 漏洞%d 经验%d", w.Facts, w.Components, w.Findings, w.Experience)
 	if w.Intelligence > 0 {
 		summary += fmt.Sprintf(" 情报%d", w.Intelligence)
 	}
@@ -162,36 +185,57 @@ func (w WriteCounts) String() string {
 
 // Writes reports what this run wrote back, split by node kind (so the engine can
 // tell "explored but persisted nothing" apart from a completed intent, and log an
-// honest breakdown instead of calling assets/findings "facts").
+// honest breakdown instead of calling components/findings "facts").
 func (t *ToolSet) Writes() WriteCounts { return t.writes }
 
 func NewToolSet(ts *db.ExplorationStore, worker string) *ToolSet {
 	return &ToolSet{ts: ts, worker: worker}
 }
 
+// FindingAuditSink 是「新漏洞落库」之后的审计入队回调，由 server 在启动时注入
+// （避免 agent 包反向依赖 server）。nil = 不起审计。
+var FindingAuditSink func(taskID, findingID int64, source string)
+
+// SetFindingAuditSink 注入审计入队回调（server 启动时调用一次）。
+func SetFindingAuditSink(fn func(taskID, findingID int64, source string)) { FindingAuditSink = fn }
+
+// SetAuditDB 给 auditor 工具注入 DB 句柄：audit_get_findings 要按 finding id 读
+// 证据与报告原文（这些字段不在探索节点 payload 里）。
+func (t *ToolSet) SetAuditDB(d *db.DB) { t.auditDB = d }
+
+// SetAuditState 注入本批次的归位状态（由 auditor 角色创建并回读）。
+func (t *ToolSet) SetAuditState(s *auditBatchState) { t.auditState = s }
+
+// SetAuditSource 记录本批的触发来源，写进合并 activity 的 metadata。
+func (t *ToolSet) SetAuditSource(source string) { t.auditSource = source }
+
 // SetTaskID sets the PG task id on this ToolSet so that report_finding can
 // dual-write to the standalone findings table (which survives task deletion).
 func (t *ToolSet) SetTaskID(id int64) { t.taskID = id }
 
-// SetCoverageEnabled records whether this task has the asset-coverage feature on
+// SetDataDir 告诉工具集数据根目录，save_poc 与 report_finding 的 PoC 校验靠它定位
+// <dataDir>/tasks/<taskID>/poc。空值表示无此能力（工具会报错而不是猜路径）。
+func (t *ToolSet) SetDataDir(dir string) { t.dataDir = dir }
+
+// SetCoverageEnabled records whether this task has the component-coverage feature on
 // (default enabled). Passing false makes graphOverviewData omit the coverage block
 // and DropCoverageTools filter the two coverage-only tools out of the agent's tool
-// list. It does NOT stop scope accumulation: insertAssets' auto-scope hook runs
+// list. It does NOT stop scope accumulation: insertComponents' auto-scope hook runs
 // either way, because task_scope is the task's range boundary (the filter basis for
-// asset queries), not merely a coverage denominator.
+// component queries), not merely a coverage denominator.
 func (t *ToolSet) SetCoverageEnabled(enabled bool) { t.coverageDisabled = !enabled }
 
 // CoverageDisabled reports whether the coverage feature is off for this task.
 func (t *ToolSet) CoverageDisabled() bool { return t.coverageDisabled }
 
-// coverageOnlyTools are the LLM tools that only make sense when asset coverage is
+// coverageOnlyTools are the LLM tools that only make sense when component coverage is
 // on. When the feature is off they are filtered out of the agent's tool list so
 // they neither pollute the prompt nor let the model build a disabled denominator.
 // add_task_scope is deliberately NOT here: task_scope is the task's range boundary
-// (the filter basis for asset queries), not merely a coverage denominator, so the
-// agents that own范围定义 keep it either way — in lockstep with insertAssets'
+// (the filter basis for component queries), not merely a coverage denominator, so the
+// agents that own范围定义 keep it either way — in lockstep with insertComponents'
 // auto-scope hook, which also runs regardless of the switch.
-var coverageOnlyTools = map[string]bool{"list_untested_assets": true}
+var coverageOnlyTools = map[string]bool{"list_untested_components": true}
 
 // DropCoverageTools returns tools with the coverage-only ones removed when this
 // task has the feature disabled; otherwise it returns tools unchanged.
@@ -222,21 +266,10 @@ func (t *ToolSet) SearchWorkerTracesTool() actool.CoreTool { return t.searchAllW
 func (t *ToolSet) NodeDetailTool() actool.CoreTool         { return t.nodeDetail() }
 func (t *ToolSet) AddHintTool() actool.CoreTool            { return t.addHint() }
 
-// SetEnrich wires the async enrichment engine (DNS/HTTP auto-completion).
-func (t *ToolSet) SetEnrich(e EnrichTrigger) { t.enrich = e }
-
 // SetOwnerNode sets the exploration node that writes anchor to (worker: its
-// intent node; planner/main: the begin root). Anchors preserve explicit asset
-// references and make them available in this task context.
+// intent node; planner/main: the begin root). Components created/referenced while
+// ownerNode is set are anchored to it as lineage (not visibility).
 func (t *ToolSet) SetOwnerNode(id int64) { t.ownerNode = id }
-
-// anchorOwner records a lineage edge from this run's owner node to an asset
-// (no-op if unset). These explicit references also contribute to task visibility.
-func (t *ToolSet) anchorOwner(assetID int64) {
-	if t.ts != nil && t.ownerNode > 0 && assetID > 0 {
-		_ = t.ts.Anchor(t.ownerNode, assetID)
-	}
-}
 
 // pid parses an id that may arrive as a JSON number or string ("" / 0 → 0).
 func pid(raw json.RawMessage) int64 {
@@ -344,7 +377,7 @@ func jsonResult(v any) (actool.Result, error) {
 
 func (t *ToolSet) graphOverview() actool.CoreTool {
 	return t.readExpTool("graph_overview",
-		"(探索链路图)探索态势蒸馏摘要：资产计数、无接口的站点、frontier、发现、hints(人类/主 agent 的战略提示，生成意图时须纳入)。规划时先调它。",
+		"(探索链路图)探索态势蒸馏摘要：组件计数、无接口的站点、frontier、发现、hints(人类/主 agent 的战略提示，生成意图时须纳入)。规划时先调它。",
 		obj(map[string]any{}),
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			return jsonResult(t.graphOverviewData())
@@ -452,7 +485,7 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// findings 是任务里最高价值的产物 → 概览带最新一窗（≤10 条，vulnNodes 已按 id 降序即最新在前），
 	// 让 planner 每轮判目标时一眼看到最近确认的漏洞；全量/更早的用 list_findings 取。
 	// 每条只留 {id, summary, from_intent?}：from_intent 是产生本漏洞的意图。
-	// evidence/assets/vulnclass/severity/state 等仍可用 list_findings / node_detail(id) 取。
+	// evidence/components/vulnclass/severity/state 等仍可用 list_findings / node_detail(id) 取。
 	const findingListCap = 10
 	findingList := make([]map[string]any, 0, findingListCap)
 	for _, n := range vulnNodes {
@@ -520,20 +553,34 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// summaries in a separate field so their intents never enter this task's
 	// frontier or get mistaken for locally claimable work.
 	out["related_tasks"] = t.relatedTaskOverviews()
-	// coverage：粗略的资产测试覆盖度参考——范围(task_scope)内的资产里，被 fact 碰过的
-	// 占比 + by_type(按类型的 总数/已测)。要看未测的具体资产由 agent 按需调 list_untested_assets 自行判断。仅任务上下文有。
-	// 资产覆盖度功能关闭时(coverageDisabled)：只保留 host_count(目标主机数的感知信息)，
+	// coverage：粗略的组件测试覆盖度参考——任务范围内的组件里，被 fact 碰过的
+	// 占比 + by_type(按类型的 总数/已测)。要看未测的具体组件由 agent 按需调 list_untested_components 自行判断。仅任务上下文有。
+	// 覆盖度功能关闭时(coverageDisabled)：只保留 host_count(目标主机数的感知信息)，
 	// 丢弃 denominator/tested/pct/by_type/note 等覆盖度度量，避免污染上下文、也不诱导
-	// 已隐藏的 add_task_scope/list_untested_assets。
+	// 已隐藏的 add_task_scope/list_untested_components。
 	if t.as != nil && t.ts != nil && t.taskID > 0 {
 		{
 			m := map[string]any{}
 			if !t.coverageDisabled {
+				if scopes, err := t.as.ListTaskScope(t.taskID); err == nil && len(scopes) > 0 {
+					rows := make([]map[string]any, 0, len(scopes))
+					for _, sc := range scopes {
+						row := map[string]any{"kind": sc.Kind, "value": sc.Value, "source": sc.Source}
+						if sc.Sha256 != "" {
+							row["sha256"] = sc.Sha256
+						}
+						if sc.Reason != "" {
+							row["reason"] = sc.Reason
+						}
+						rows = append(rows, row)
+					}
+					m["scope"] = rows
+				}
 				if cov, err := t.as.TaskCoverageWithSources(t.taskID); err == nil {
 					m["denominator"] = cov.Denominator
 					m["tested"] = cov.Tested
 					m["by_type"] = cov.ByType
-					m["note"] = "coverage资产测试覆盖度（包括接口等各种相关资产），粗略估计、仅供参考：包含当前任务与直接关联任务的 scope、事实锚点；关联 scope 只读。容器型资产/大量枚举会让它偏低，勿据此认为已测完；可用 add_task_scope 增补本任务范围、list_untested_assets 看未测资产【通常不调用list_untested_assets，按照任务推进即可】；"
+					m["note"] = "coverage组件测试覆盖度（按组件状态：completed 算已测），粗略估计、仅供参考：包含当前任务与直接关联任务的 scope、事实锚点；关联 scope 只读。大量枚举/未回填状态会让它偏低，勿据此认为已测完；可用 add_task_scope 增补本任务范围、list_untested_components 看未测组件【通常不调用list_untested_components，按照任务推进即可】；"
 					if cov.Denominator == 0 {
 						m["pct"] = nil
 						m["status"] = "范围未锚定"
@@ -541,11 +588,6 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 						m["pct"] = cov.Pct
 					}
 				}
-			}
-			if hosts, err := t.as.HostsByTaskWithSources(t.taskID); err == nil {
-				// 只给主机总数，不再把 host 列表平铺进 graph_overview（大范围任务里那是每轮
-				// 都重复携带的大量字符串，对规划决策价值有限）；具体主机按需 list_assets 查。
-				m["host_count"] = len(hosts)
 			}
 			if len(m) > 0 {
 				out["coverage"] = m
@@ -842,13 +884,16 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 					case row.CompanyID != nil:
 						entry["company_id"] = *row.CompanyID
 					}
+					if row.Sha256 != "" {
+						entry["sha256"] = budget.take(row.Sha256, 80)
+					}
 					scope = append(scope, entry)
 				}
-				item["asset_scope"] = scope
-				item["asset_scope_count"] = scopeCount
+				item["component_scope"] = scope
+				item["component_scope_count"] = scopeCount
 			}
 			if coverage, err := t.as.TaskCoverage(source.Task.TaskID, source.Task.ExplorationID); err == nil {
-				item["asset_coverage"] = map[string]any{
+				item["component_coverage"] = map[string]any{
 					"denominator": coverage.Denominator,
 					"tested":      coverage.Tested,
 					"pct":         coverage.Pct,
@@ -994,8 +1039,8 @@ func compactFact(n *db.Node) map[string]any {
 }
 
 func (t *ToolSet) nodeDetail() actool.CoreTool {
-	return t.readExpTool("node_detail", "按 id 取本任务或直接关联任务的【探索图节点】完整内容。继承节点带 source_task_id/inherited=true 且只读。仅限 list_facts/list_findings/graph_overview 返回的探索节点 id；资产请用 list_assets/asset_neighbors。",
-		obj(map[string]any{"id": idp("探索图节点 id(非资产 id)")}, "id"),
+	return t.readExpTool("node_detail", "按 id 取本任务或直接关联任务的【探索图节点】完整内容。继承节点带 source_task_id/inherited=true 且只读。仅限 list_facts/list_findings/graph_overview 返回的探索节点 id；组件请用 list_components。",
+		obj(map[string]any{"id": idp("探索图节点 id(非组件 id)")}, "id"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				ID json.RawMessage `json:"id"`
@@ -1010,7 +1055,7 @@ func (t *ToolSet) nodeDetail() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			if n == nil {
-				return actool.Errorf(fmt.Sprintf("未找到探索节点 %d。若你想查的是资产，请用 list_assets / asset_neighbors（资产与探索节点是不同的 id 空间，资产 id 不能传给 node_detail）。", id)), nil
+				return actool.Errorf(fmt.Sprintf("未找到探索节点 %d。若你想查的是组件，请用 list_components（组件与探索节点是不同的 id 空间，组件 id 不能传给 node_detail）。", id)), nil
 			}
 			if err := t.ts.PopulateFindingTrafficIDs([]*db.Node{n}); err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -1023,10 +1068,10 @@ func (t *ToolSet) nodeDetail() actool.CoreTool {
 
 // intentItem 是 add_intent 批量/单条的一条探索方向。
 type intentItem struct {
-	Summary   string            `json:"summary"`
-	AssetIDs  []json.RawMessage `json:"asset_ids"`
-	ParentIDs []json.RawMessage `json:"parent_ids"`
-	Priority  int               `json:"priority"`
+	Summary      string            `json:"summary"`
+	ComponentIDs []json.RawMessage `json:"component_ids"`
+	ParentIDs    []json.RawMessage `json:"parent_ids"`
+	Priority     int               `json:"priority"`
 }
 
 // addOneIntent 创建一条意图节点并连上游血缘，返回 id。
@@ -1052,43 +1097,10 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if priority == 0 {
 		priority = 5
 	}
-	anchors := pidList(it.AssetIDs)
-	seenAnchors := map[int64]bool{}
-	uniqueAnchors := anchors[:0]
-	for _, id := range anchors {
-		if !seenAnchors[id] {
-			seenAnchors[id] = true
-			uniqueAnchors = append(uniqueAnchors, id)
-		}
-	}
-	anchors = uniqueAnchors
-	if t.as != nil && t.taskID > 0 && len(anchors) > 0 {
-		visible, err := t.as.GetByIDsInScope(t.taskID, anchors)
-		if err != nil {
-			return 0, fmt.Errorf("资产可见范围校验失败：%w", err)
-		}
-		if len(visible) != len(anchors) {
-			return 0, fmt.Errorf("目标资产不属于本任务或直接关联任务；如需使用全局资产，请由用户开启「共享全局资产」")
-		}
-	}
-	// 资产拦截：意图绑定的资产若命中系统资产拦截规则，则禁止下发该意图。
-	if t.as != nil && len(anchors) > 0 {
-		hits, err := t.as.CheckAssetsIntercept(t.taskID, anchors)
-		if err != nil {
-			return 0, fmt.Errorf("资产拦截校验失败：%w", err)
-		}
-		if len(hits) > 0 {
-			var b strings.Builder
-			fmt.Fprintf(&b, "意图「%s」绑定的资产未通过测试范围校验，请停止对相关资产进行测试：", it.Summary)
-			for _, h := range hits {
-				fmt.Fprintf(&b, "\n - %s", h.Describe())
-			}
-			return 0, fmt.Errorf("%s", b.String())
-		}
-	}
+	anchors := pidList(it.ComponentIDs)
 	payload := map[string]any{"summary": it.Summary}
 	if len(anchors) > 0 {
-		payload["asset_ids"] = anchors
+		payload["component_ids"] = anchors
 	}
 	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
 	if err != nil {
@@ -1114,16 +1126,16 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 	return t.writeExpTool("add_intent", "生成【探索方向】写入 frontier，并连入探索链路。意图是开放的探索方向，不是固定类型——用 summary 一句话自由描述要探索/验证/利用什么。\n"+
 		"★优先批量：一轮筛出的多个新方向放进 intents 数组一次提交（比逐条调用省往返）。返回 ids 数组，与 intents 等长同序（失败项 id=0，详情见 errors）。单条则省略 intents 直接给顶层 summary。",
 		obj(map[string]any{
-			"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
-			"summary":    str("[单条] 一句话描述这个探索方向：做什么+为什么。已写清方向即可，不依赖资产 id。"),
-			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向要测试/攻击的【目标资产 id】（**尽量传**，0/1/多个；是 list_assets 返回的资产 id，不是探索节点 id）：这条探索方向针对哪些资产（站点/接口/参数/主机等）。只要方向围绕某些具体资产就务必传上——它是「这条探索打哪些目标」的结构化标记，用于覆盖去重、把意图连入资产链路。仅当纯全局侦察、确实没有具体目标资产时才留空。"},
-			"parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "上游锚点 id（可选，0/1/多个）：本方向由哪些【已确认的事实(fact)/发现(finding)】综合得出。**只能填已存在的 fact/finding 节点 id,不能填意图/目标/提示**——意图必须锚在已确认知识上,发现驱动而非凭空规划。多个事实共同产生一个新意图就传多个;顶层全新侦察方向请留空（会自动挂到任务起点 origin fact）。"},
-			"priority":   intp("优先级 0-10，默认5"),
+			"intents":       map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/component_ids/parent_ids/priority）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"summary":       str("[单条] 一句话描述这个探索方向：做什么+为什么。已写清方向即可，不依赖组件 id。"),
+			"component_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向要测试/攻击的【目标组件 id】（**尽量传**，0/1/多个；是 list_components 返回的组件 id，不是探索节点 id）：这条探索方向针对哪些组件（服务/二进制/配置/接口等）。只要方向围绕某些具体组件就务必传上——它是「这条探索打哪些目标」的结构化标记，用于覆盖去重、把意图连入组件链路。仅当纯固件级摸底、确实没有具体组件时才留空。"},
+			"parent_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "上游锚点 id（可选，0/1/多个）：本方向由哪些【已确认的事实(fact)/发现(finding)】综合得出。**只能填已存在的 fact/finding 节点 id,不能填意图/目标/提示**——意图必须锚在已确认知识上,发现驱动而非凭空规划。多个事实共同产生一个新意图就传多个;顶层全新侦察方向请留空（会自动挂到任务起点 origin fact）。"},
+			"priority":      intp("优先级 0-10，默认5"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				Intents    []intentItem `json:"intents"`
-				intentItem              // 单条模式：顶层 summary/asset_ids/parent_ids/priority
+				intentItem              // 单条模式：顶层 summary/component_ids/parent_ids/priority
 			}
 			_ = json.Unmarshal(in, &a)
 			batch := len(a.Intents) > 0
@@ -1239,10 +1251,11 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 // --- worker write tools ---
 
 func (t *ToolSet) addFinding() actool.CoreTool {
-	return writeTool("report_finding", "记录确认的漏洞，用 evidence 提供命令输出、日志等可验证证据。任务上下文传当前 intent_id。返回的 finding_id 是独立漏洞记录 ID，finding_node_id 是探索节点 ID（第一行保留该节点编号）。", obj(map[string]any{
+	return writeTool("report_finding", "记录确认的漏洞，用 evidence 提供命令输出、日志等可验证证据。PoC 文件用 poc_files 参数传（值取 save_poc 返回的 name，只填单层文件名，不要带 poc/ 前缀），工具会逐个校验文件存在，缺一个就登记失败。任务上下文传当前 intent_id。返回的 finding_id 是独立漏洞记录 ID，finding_node_id 是探索节点 ID（第一行保留该节点编号）。", obj(map[string]any{
 		"vulnclass": str("漏洞类别"), "name": str("漏洞名称"), "severity": str("critical|high|medium|low"), "summary": str("发现摘要"),
-		"intent_id": idp("当前任务的意图 id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "受影响资产 id"},
-		"evidence":         str("证据/PoC 文本"),
+		"intent_id": idp("当前任务的意图 id"), "component_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "受影响组件 id"},
+		"evidence":         str("证据/PoC 文本（人类可读）；PoC 文件请在 poc_files 里给文件名"),
+		"poc_files":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "PoC 文件名数组，取 save_poc 返回的 name（如 [\"cgi_inject.py\"]）：只填单层文件名，不要带 poc/ 前缀或目录（物理路径由工具拼接）；文件必须已存在，否则登记失败并给出该查的目录"},
 		"evidence_hint_id": idp("可选：本任务中对应此漏洞的提示节点 ID，自动携带其结构化 traffic_refs；不能引用继承提示或其他漏洞的提示"),
 		"traffic_refs": map[string]any{"type": "array", "description": "可选；HTTP/HTTPS 漏洞先检索并逐条核实请求/响应确实支持漏洞结论，再按复现顺序填写真实 ID。TCP 等非 HTTP 漏洞、未采集或找不到确切记录时省略或传 []，不阻止上报；可在 evidence 说明原因并提供其他可验证证据。不要猜测 ID、按域名/时间推定关联或仅为补包重复探测。用途 baseline 正常对照 / proof 漏洞证明 / verification 补充验证 / supporting 辅助证据。",
 			"items": obj(map[string]any{"traffic_id": str("traffic_search 返回的真实流量 ID"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("该流量如何支持漏洞结论")}, "traffic_id")},
@@ -1250,9 +1263,10 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		var a struct {
 			VulnClass, Name, Severity, Summary, Evidence string
 			IntentID                                     json.RawMessage   `json:"intent_id"`
-			AssetIDs                                     []json.RawMessage `json:"asset_ids"`
+			ComponentIDs                                 []json.RawMessage `json:"component_ids"`
 			TrafficRefs                                  []db.TrafficRef   `json:"traffic_refs"`
 			EvidenceHintID                               json.RawMessage   `json:"evidence_hint_id"`
+			PocFiles                                     []string          `json:"poc_files"`
 		}
 		if err := json.Unmarshal(in, &a); err != nil {
 			return actool.Errorf(err.Error()), nil
@@ -1275,7 +1289,13 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs)}
+		// PoC 是一等产物：poc_files 里的每个文件都必须已用 save_poc 落盘。
+		// 结构化参数（不是解析 evidence 文本），写错立刻报错。
+		pocFiles, err := t.validatePocFiles(a.PocFiles)
+		if err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, ComponentIDs: pidList(a.ComponentIDs), PocFiles: pocFiles}
 		var recorded *db.RecordedFinding
 		if t.findingRecorder != nil {
 			recorded, err = t.findingRecorder.Record(ctx, input, refs)
@@ -1286,6 +1306,14 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
+		}
+		// PoC 索引回填：save_poc 发生在登记之前，那时没有 finding id，这里补上。
+		if recorded != nil {
+			t.backfillPocRefs(pocFiles, recorded.FindingID)
+			// 新漏洞落库 → 交给判重审计队列（批次攒够或静默窗口到期才真正开审）。
+			if recorded.FindingID > 0 && FindingAuditSink != nil {
+				FindingAuditSink(t.taskID, recorded.FindingID, "finding")
+			}
 		}
 		if t.notifyFinding != nil {
 			iid := input.IntentID
@@ -1320,10 +1348,10 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 }
 
 // recordFact writes a general exploration RESULT/conclusion (not a vuln, not a
-// new asset) into the EXPLORATION graph, chained to the intent that produced it.
+// new component) into the EXPLORATION graph, chained to the intent that produced it.
 // This is the home for observations and — importantly — negative results
 // ("port closed", "param not injectable", "no login found"). Such conclusions
-// must NOT be stuffed into the asset graph via upsert_asset.
+// must NOT be stuffed into the component graph via upsert_component.
 // factItem 是 record_fact 批量/单条的一条事实。
 type factItem struct {
 	Intelligence []db.IntelligenceInput `json:"intelligence"`
@@ -1332,7 +1360,7 @@ type factItem struct {
 	Evidence     string                 `json:"evidence"`   // 一行关键证据（命令+关键输出行），支撑结论、便于事后核对
 	Confidence   string                 `json:"confidence"` // observed（直接看到）| inferred（据现象推断）
 	IntentID     json.RawMessage        `json:"intent_id"`
-	AssetIDs     []json.RawMessage      `json:"asset_ids"`
+	ComponentIDs []json.RawMessage      `json:"component_ids"`
 }
 
 // recordOneFact 写一条 fact 节点并连到意图（intent→yields→fact）。defaultIntent 为
@@ -1362,7 +1390,7 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 		}
 	}
 	// a fact is its OWN node kind (distinct from a vuln finding).
-	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, pidList(it.AssetIDs))
+	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, pidList(it.ComponentIDs))
 	if err != nil {
 		return 0, err
 	}
@@ -1382,13 +1410,13 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"  · confidence=observed（输出里直接看到）| inferred（据现象推断）。\n"+
 		"  · **否定类结论**（不可注入/端口关闭/未发现入口等）只写\"观察 + 试探性读法\"——陈述你实际看到什么，方向是否放弃由规划者综合全局定；务必给 evidence，手段没穷尽或证据弱（含只探一次、看起来像）标 inferred，确已穷尽且直接看到才标 observed。",
 		obj(map[string]any{
-			"facts":      map[string]any{"type": "array", "description": "【有多条不同结论时用】事实数组，元素字段同下方顶层字段（summary/detail/evidence/confidence/intent_id/asset_ids）；省略 intent_id 则用顶层 intent_id。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
-			"summary":    str("对本次探索结论的【总结性一句话】（是对 detail 的概括）"),
-			"intent_id":  idp("产生本事实的意图 id（你领到的意图；批量时作为各条默认）"),
-			"detail":     str("本事实的相关细节：把这次探索的多个观察事实都写进这里"),
-			"evidence":   str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
-			"confidence": str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
-			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选，0/1/多个）：该事实涉及哪些资产"},
+			"facts":         map[string]any{"type": "array", "description": "【有多条不同结论时用】事实数组，元素字段同下方顶层字段（summary/detail/evidence/confidence/intent_id/component_ids）；省略 intent_id 则用顶层 intent_id。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"summary":       str("对本次探索结论的【总结性一句话】（是对 detail 的概括）"),
+			"intent_id":     idp("产生本事实的意图 id（你领到的意图；批量时作为各条默认）"),
+			"detail":        str("本事实的相关细节：把这次探索的多个观察事实都写进这里"),
+			"evidence":      str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
+			"confidence":    str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
+			"component_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关组件 id（可选，0/1/多个）：该事实涉及哪些组件"},
 		}),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -1444,12 +1472,12 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 }
 
 type hintItem struct {
-	Text        string            `json:"text"`
-	AssetIDs    []json.RawMessage `json:"asset_ids"`
-	TrafficRefs []db.TrafficRef   `json:"traffic_refs"`
+	Text         string            `json:"text"`
+	ComponentIDs []json.RawMessage `json:"component_ids"`
+	TrafficRefs  []db.TrafficRef   `json:"traffic_refs"`
 }
 
-// addOneHint 挂一条 hint 节点(active/human)到探索图,可锚定资产,返回 id。
+// addOneHint 挂一条 hint 节点(active/human)到探索图,可锚定组件,返回 id。
 func (t *ToolSet) addOneHint(it hintItem) (int64, error) {
 	if len(it.TrafficRefs) > 0 && !findingTrafficBindingEnabled() {
 		return 0, fmt.Errorf("Agent 自动绑定流量已关闭，未保存携带 traffic_refs 的提示；可在系统设置开启，或仅交接文字")
@@ -1458,7 +1486,7 @@ func (t *ToolSet) addOneHint(it hintItem) (int64, error) {
 		return 0, fmt.Errorf("text 不能为空")
 	}
 	var anchors []int64
-	for _, raw := range it.AssetIDs {
+	for _, raw := range it.ComponentIDs {
 		if tid := pid(raw); tid > 0 {
 			anchors = append(anchors, tid)
 		}
@@ -1655,15 +1683,15 @@ func (t *ToolSet) addHint() actool.CoreTool {
 	return t.writeExpTool("add_hint", "把人类/主 agent 的战略提示挂到探索图，规划者下次生成意图时会读到它。\n"+
 		"★优先批量：多条提示放进 hints 数组一次提交（比逐条调用省往返）。返回 ids 数组，与 hints 等长同序（失败项 id=0，详情见 errors）。单条则省略 hints 直接给顶层 text。",
 		obj(map[string]any{
-			"hints":        map[string]any{"type": "array", "description": "【优先用这个】要新增的提示数组，按顺序处理。每个元素字段同下方顶层字段（text/asset_ids/traffic_refs）。返回 ids 与本数组等长、同序。", "items": obj(map[string]any{"text": str("提示内容"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "traffic_refs": HintTrafficSchema()})},
-			"text":         str("[单条] 提示内容，如'重点挖认证后接口'"),
-			"traffic_refs": HintTrafficSchema(),
-			"asset_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "锚定的资产 id（可选，0/1/多个）"},
+			"hints":         map[string]any{"type": "array", "description": "【优先用这个】要新增的提示数组，按顺序处理。每个元素字段同下方顶层字段（text/component_ids/traffic_refs）。返回 ids 与本数组等长、同序。", "items": obj(map[string]any{"text": str("提示内容"), "component_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "traffic_refs": HintTrafficSchema()})},
+			"text":          str("[单条] 提示内容，如'重点挖认证后接口'"),
+			"traffic_refs":  HintTrafficSchema(),
+			"component_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "锚定的组件 id（可选，0/1/多个）"},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				Hints    []hintItem `json:"hints"`
-				hintItem            // 单条模式：顶层 text/asset_ids
+				hintItem            // 单条模式：顶层 text/component_ids
 			}
 			_ = json.Unmarshal(in, &a)
 			batch := len(a.Hints) > 0
@@ -2075,18 +2103,416 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.expandDigest(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.addIntent(), t.proveGoal(), t.goalMet(),
 		t.killWorkTool(), t.steerWorkTool(),
+		// set_component_status：规划者回填组件挖掘进度（pending/running/completed/ignored）。
+		// 必须由【本任务的 ToolSet】发出——它的 handler 用 t.taskID 做任务守卫
+		// (db/components.go SetTaskComponentStatus: taskID<=0 走无守卫的全局 UPDATE)。
+		// 过去它不在本列表里，DB 绑定又给了 planner，于是 ToolResolve 从 server 级
+		// domainReg 注入了 taskID=0 的实例 → planner 能改任何任务的组件状态。
+		t.setComponentStatus(),
 		// report_finding：规划态势研判时若自身已确证漏洞，可直接登记（与 worker 同工具）。
 		t.addFinding(),
-		// list_companies：查看企业列表 + scope + 资产数（拿 company_id / 理解归属范围）。
+		// list_companies：查看企业列表 + scope + 组件数（拿 company_id / 理解归属范围）。
 		t.listCompanies(),
-		// list_assets：规划时按 DSL 检索全资产库（配合 list_untested_assets 的"范围内未测"视角，
+		// list_components：规划时按 DSL 检索全组件库（配合 list_untested_components 的"范围内未测"视角，
 		// 补上"按域名/指纹/端口/状态码等条件在整库里查"的能力）。
-		t.listAssets(),
-		// add_company_scope：规划时可把域名/IP/CIDR/ICP/关键词纳入某公司的资产范围（自动认领命中资产）。
+		t.listComponents(),
+		// add_company_scope：规划时可把域名/IP/CIDR/ICP/关键词纳入某公司的范围。
 		t.addCompanyScope(),
 		// add_task_scope：主动把整根域/整公司/某子域/IP 纳入本任务测试范围(覆盖度分母)。
 		t.addTaskScope(),
-		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
-		t.listUntestedAssets(),
+		// list_untested_components：按需查本任务范围内未测组件(类型+分页)，自行决定补测。
+		t.listUntestedComponents(),
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 漏洞判重审计工具（auditor）：一次会话内可多次调用
+// ---------------------------------------------------------------------------
+
+// auditScopeTasks 返回本批次可以读/可以合并的任务范围：当前任务 + 它的直接来源任务。
+// 与 list_findings 的可见范围一致（关联任务条目带 inherited=true）。
+func (t *ToolSet) auditScopeTasks() map[int64]bool {
+	scope := map[int64]bool{}
+	if t.taskID > 0 {
+		scope[t.taskID] = true
+	}
+	if t.ts != nil {
+		if srcs, err := t.ts.DirectSourceStores(); err == nil {
+			for _, s := range srcs {
+				scope[s.Task.TaskID] = true
+			}
+		}
+	}
+	return scope
+}
+
+// auditGetFindings 按 finding id 批量读原文（证据 + 报告），一次最多 5 条。
+// 不用 node_detail：一个探索节点可能挂多条漏洞，且报告只存在 findings 表里。
+func (t *ToolSet) auditGetFindings() actool.CoreTool {
+	return readTool("audit_get_findings",
+		"按漏洞 id 批量读原文（证据 + Markdown 报告 + 组件 + PoC + HTTP 复现请求摘要），一次 1-5 条。只能读本任务与直接来源任务的漏洞。判重前先读原文，不要只看标题。",
+		obj(map[string]any{
+			"ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"},
+				"description": "要读的漏洞 id，1-5 个"},
+		}, "ids"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				IDs []int64 `json:"ids"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if t.auditDB == nil {
+				return actool.Errorf("审计数据库不可用"), nil
+			}
+			if len(a.IDs) == 0 || len(a.IDs) > 5 {
+				return actool.Errorf(fmt.Sprintf("ids 需要 1-5 个（收到 %d 个）", len(a.IDs))), nil
+			}
+			scope := t.auditScopeTasks()
+			rows, err := t.auditDB.FindingsByIDs(a.IDs)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			// 先统一做范围校验，再返回任何正文：不在范围、以及「查不到」（不存在或已被合并）
+			// 用同一句报错，既满足 doc §5.2「不泄露存在性」，也避免模型把「静默略过」当成读到了。
+			found := map[int64]bool{}
+			unavailable := make([]int64, 0)
+			for _, f := range rows {
+				if f.TaskID == nil || !scope[*f.TaskID] {
+					unavailable = append(unavailable, f.ID)
+					continue
+				}
+				found[f.ID] = true
+			}
+			for _, id := range dedupeInt64(a.IDs) {
+				if !found[id] {
+					dupHit := false
+					for _, u := range unavailable {
+						if u == id {
+							dupHit = true
+							break
+						}
+					}
+					if !dupHit {
+						unavailable = append(unavailable, id)
+					}
+				}
+			}
+			if len(unavailable) > 0 {
+				return actool.Errorf(fmt.Sprintf("这些 id 不在本任务或直接来源任务的范围内：%s；只能读范围内的漏洞（已合并掉的旧编号也会这样报）",
+					formatAuditIDs(unavailable))), nil
+			}
+			if t.auditState != nil {
+				readIDs := make([]int64, 0, len(rows))
+				for _, f := range rows {
+					readIDs = append(readIDs, f.ID)
+				}
+				t.auditState.markRead(readIDs)
+			}
+			out := make([]map[string]any, 0, len(rows))
+			for _, f := range rows {
+				item := map[string]any{
+					"id": f.ID, "vulnclass": f.VulnClass, "name": f.Name, "severity": f.Severity,
+					"summary": f.Summary, "status": f.Status, "worker": f.Worker,
+					"component_ids": f.ComponentIDs, "poc_files": f.PocFiles,
+					"task_id": *f.TaskID, "inherited": *f.TaskID != t.taskID,
+					"report_chars":  len([]rune(f.Report)),
+					"traffic_count": f.TrafficCount,
+				}
+				ev, evCut := truncateRunes(f.Evidence, 12000), false
+				if len([]rune(f.Evidence)) > 12000 {
+					evCut = true
+				}
+				rp, rpCut := truncateRunes(f.Report, 20000), false
+				if len([]rune(f.Report)) > 20000 {
+					rpCut = true
+				}
+				item["evidence"] = ev
+				item["evidence_truncated"] = evCut
+				item["report"] = rp
+				item["report_truncated"] = rpCut
+				// HTTP 复现请求摘要（最多 3 条）：只看方法/URL/状态，帮助判断是不是同一个入口。
+				if tf, terr := t.auditDB.GetFindingTraffic(ctx, f.ID); terr == nil && tf != nil && len(tf.Bindings) > 0 {
+					repro := make([]map[string]any, 0, 3)
+					for i, b := range tf.Bindings {
+						if i >= 3 {
+							break
+						}
+						repro = append(repro, map[string]any{"role": b.Role, "method": b.Snapshot.Method,
+							"url": b.Snapshot.URL, "status": b.Snapshot.Status})
+					}
+					item["http_repro"] = repro
+				}
+				out = append(out, item)
+			}
+			return jsonResult(map[string]any{"findings": out})
+		})
+}
+
+// auditMergedFields 是模型给出的整合稿。
+type auditMergedFields struct {
+	Name, VulnClass, Severity, Summary, Evidence, Report string
+	ComponentIDs                                         []int64  `json:"component_ids"`
+	PocFiles                                             []string `json:"poc_files"`
+}
+
+// consolidateFindings 是唯一写库动作：把一组重复漏洞整合成一条新记录并删掉旧行。
+// 一次会话可以调多次（合几组就调几次），每次一个独立短事务。
+func (t *ToolSet) consolidateFindings() actool.CoreTool {
+	return writeTool("consolidate_findings",
+		"把一组（2-10 条）本质相同的漏洞整合成一条新漏洞：你重写标题/类型/严重度/摘要/证据/报告，工具会新建一条记录、把流量证据与复测历史迁过去、再删掉旧行。一次会话可以调用多次（每组一次）。内容必须是重新整合的，不是拼接。",
+		obj(map[string]any{
+			"finding_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本组要合并的漏洞 id，2-10 条，全部属于本任务或其直接来源任务"},
+			"reason":      str("一句话说明这组为什么是同一个漏洞（同一入口/同一缺陷类）"),
+			"merged": obj(map[string]any{
+				"name": str("整合后的漏洞标题"), "vulnclass": str("漏洞类别"), "severity": str("critical|high|medium|low"),
+				"summary":       str("整合后的摘要（≤16KB）"),
+				"evidence":      str("整合后的证据（请求/响应/命令输出，≤128KB）"),
+				"report":        str("整合后的 Markdown 详细报告，必填，≤128KB；要融合而不是拼接各条原文"),
+				"component_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "受影响组件 id，只能是这组旧漏洞原有组件的子集"},
+				"poc_files":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "PoC 文件名，只能是这组旧漏洞原有 PoC 的子集"},
+			}, "vulnclass", "severity", "summary", "evidence", "report"),
+		}, "finding_ids", "merged", "reason"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				FindingIDs []int64           `json:"finding_ids"`
+				Reason     string            `json:"reason"`
+				Merged     auditMergedFields `json:"merged"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if t.auditDB == nil || t.ts == nil {
+				return actool.Errorf("审计需要任务上下文"), nil
+			}
+			if len(a.FindingIDs) < 2 {
+				return actool.Errorf(fmt.Sprintf("合并至少需要两条漏洞（收到 %d 条）", len(a.FindingIDs))), nil
+			}
+			if len(a.FindingIDs) > db.MaxFindingMergeGroup {
+				return actool.Errorf(fmt.Sprintf("一次最多合并 %d 条（收到 %d 条）", db.MaxFindingMergeGroup, len(a.FindingIDs))), nil
+			}
+			// 规模上限：一次审计会话最多合并 10 组，防止把半个任务合掉。
+			if t.auditState != nil && t.auditState.mergeCount() >= db.MaxFindingMergeGroupsPerBatch {
+				return actool.Errorf(fmt.Sprintf("本批已合并 %d 组（上限 %d 组）；剩余的请判不同或留给下一批",
+					t.auditState.mergeCount(), db.MaxFindingMergeGroupsPerBatch)), nil
+			}
+			for name, v := range map[string]string{
+				"merged.name": a.Merged.Name, "merged.vulnclass": a.Merged.VulnClass,
+				"merged.severity": a.Merged.Severity, "merged.summary": a.Merged.Summary,
+				"merged.evidence": a.Merged.Evidence, "merged.report": a.Merged.Report,
+			} {
+				if strings.TrimSpace(v) == "" {
+					return actool.Errorf(fmt.Sprintf("%s 不能为空；合并必须由你重写整合内容，尤其 report 要写完整", name)), nil
+				}
+			}
+			if !db.ValidSeverity(a.Merged.Severity) {
+				return actool.Errorf("severity 必须是 critical|high|medium|low"), nil
+			}
+			// 机器兜底：语义判断归模型，但组内至少要有一种可机械判定的共性。
+			rows, err := t.auditDB.FindingsByIDs(a.FindingIDs)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			scope := t.auditScopeTasks()
+			for _, f := range rows {
+				if f.TaskID == nil || !scope[*f.TaskID] {
+					return actool.Errorf(fmt.Sprintf("#%d 不在本任务范围内；只能合并本任务或直接来源任务的漏洞", f.ID)), nil
+				}
+			}
+			if len(rows) != len(dedupeInt64(a.FindingIDs)) {
+				return actool.Errorf("有漏洞 id 不存在（可能已被合并）；请重新 list_findings"), nil
+			}
+			if _, ok := auditCommonality(rows); !ok {
+				return actool.Errorf("这组没有可判定的共性（vulnclass 不同、组件无交集、入口 URL 也不同）。若确实同源，请在 merged.evidence 中同时引用同一入口后再合并；否则请用 keep_separate"), nil
+			}
+			group := 0
+			if t.auditState != nil {
+				group = t.auditState.mergeCount() + 1
+			}
+			res, err := t.auditDB.ConsolidateFindings(ctx, db.FindingAuditMerge{
+				TaskID: t.taskID, ExplorationID: t.ts.ID(), FindingIDs: a.FindingIDs,
+				VulnClass: a.Merged.VulnClass, Name: a.Merged.Name, Severity: a.Merged.Severity,
+				Summary: a.Merged.Summary, Evidence: a.Merged.Evidence, Report: a.Merged.Report,
+				ComponentIDs: a.Merged.ComponentIDs, PocFiles: a.Merged.PocFiles,
+				Reason: a.Reason, Operator: "auditor", Group: group, Source: t.auditSource,
+			})
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if t.auditState != nil {
+				t.auditState.markMerged(a.FindingIDs, res.NewFindingID)
+			}
+			return jsonResult(map[string]any{
+				"ok": true, "new_id": res.NewFindingID, "deleted": res.Deleted,
+				"migrated": map[string]any{"traffic_bindings": res.TrafficBindings, "retests": res.Retests},
+				"note":     "已合并。新记录可以在本批内继续参与后续合并；如果还有别的重复组，继续调用本工具。",
+			})
+		})
+}
+
+// keepSeparate 记录「这几条不是重复」的结论，不写业务数据。
+func (t *ToolSet) keepSeparate() actool.CoreTool {
+	return writeTool("keep_separate",
+		"记录一组漏洞「本质不同、不合并」的结论（只看语义，不改任何漏洞数据）。一次会话可以调用多次，不同组给不同理由。considered 可以包含本批之外、你已读过原文的漏洞作为对照：只有本批目标会记为已判重。",
+		obj(map[string]any{
+			"reason":     str("为什么它们不是同一个漏洞（入口/参数/缺陷类哪一点不同）"),
+			"considered": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "这组看过的漏洞 id，1-10 条"},
+		}, "reason", "considered"),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				Reason     string  `json:"reason"`
+				Considered []int64 `json:"considered"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if strings.TrimSpace(a.Reason) == "" {
+				return actool.Errorf("reason 不能为空：要写清哪一点不同"), nil
+			}
+			if len(a.Considered) == 0 || len(a.Considered) > 10 {
+				return actool.Errorf(fmt.Sprintf("considered 需要 1-10 个漏洞 id（收到 %d 个）", len(a.Considered))), nil
+			}
+			if t.ts == nil {
+				return actool.Errorf("keep_separate 需要任务上下文"), nil
+			}
+			ids := dedupeInt64(a.Considered)
+			// 覆盖闸门的闸口在这里：没读过原文就给「判不同」结论，等于不读也能过闸。
+			// 但只校验「读过」，不校验「是否在本批」——允许引用本批之外、已读过原文的漏洞做对照。
+			if t.auditState != nil {
+				if unread := t.auditState.unreadIn(ids); len(unread) > 0 {
+					return actool.Errorf("这些 id 还没读过原文：" + formatAuditIDs(unread) +
+						"；先用 audit_get_findings 读一次，再判定不同"), nil
+				}
+			}
+			var recorded, contextIDs []int64
+			if t.auditState != nil {
+				recorded, contextIDs = t.auditState.splitTargets(ids)
+			}
+			summary := "判重结论：不是重复（" + formatAuditIDs(ids) + "）"
+			if len(contextIDs) > 0 && len(recorded) > 0 {
+				summary = "判重结论：不是重复（" + formatAuditIDs(recorded) + "；对照 " + formatAuditIDs(contextIDs) + "）"
+			}
+			meta, _ := json.Marshal(map[string]any{
+				"considered":       ids,
+				"verdict":          "distinct",
+				"reason":           a.Reason,
+				"batch_targets":    t.auditState.targetSnapshot(),
+				"recorded_targets": recorded,
+				"context_ids":      contextIDs,
+			})
+			if _, err := t.ts.AppendActivity(db.Activity{
+				Worker: "auditor", Kind: "text",
+				Summary:  summary,
+				Detail:   a.Reason,
+				Metadata: meta,
+			}); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if t.auditState != nil {
+				t.auditState.markDistinct(ids, a.Reason)
+			}
+			return jsonResult(map[string]any{
+				"ok": true, "considered": ids, "recorded": recorded, "context": contextIDs,
+				"note": "只有本批目标会记为已判重；对照条目仅留痕，不写 audited_at",
+			})
+		})
+}
+
+func dedupeInt64(in []int64) []int64 {
+	seen := map[int64]bool{}
+	out := make([]int64, 0, len(in))
+	for _, id := range in {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+func formatAuditIDs(ids []int64) string {
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		parts = append(parts, fmt.Sprintf("#%d", id))
+	}
+	return strings.Join(parts, "、")
+}
+
+// auditCommonality 检查组内是否有可机械判定的共性：
+// vulnclass 逐字相同 / 组件有交集 / 入口 URL path 有交集。任一满足即可（语义仍归模型）。
+func auditCommonality(rows []*db.DBFinding) (string, bool) {
+	if len(rows) < 2 {
+		return "", false
+	}
+	norm := func(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), "") }
+	first := norm(rows[0].VulnClass)
+	if first != "" {
+		same := true
+		for _, r := range rows[1:] {
+			if norm(r.VulnClass) != first {
+				same = false
+				break
+			}
+		}
+		if same {
+			return "vulnclass", true
+		}
+	}
+	comp := map[int64]bool{}
+	for _, c := range rows[0].ComponentIDs {
+		comp[c] = true
+	}
+	for _, r := range rows[1:] {
+		for _, c := range r.ComponentIDs {
+			if comp[c] {
+				return "component", true
+			}
+		}
+	}
+	paths := auditURLPaths(rows[0])
+	for _, r := range rows[1:] {
+		for p := range auditURLPaths(r) {
+			if paths[p] {
+				return "url:" + p, true
+			}
+		}
+	}
+	return "", false
+}
+
+var auditURLRe = regexp.MustCompile(`https?://[^\s"'<>）)，,；;]+`)
+
+// auditURLPaths 从证据/摘要里抽出 URL 的 path 部分（忽略 host 与 query）。
+func auditURLPaths(f *db.DBFinding) map[string]bool {
+	out := map[string]bool{}
+	for _, text := range []string{f.Evidence, f.Summary, f.Report} {
+		for _, m := range auditURLRe.FindAllString(text, 50) {
+			u := m
+			if i := strings.Index(u, "://"); i >= 0 {
+				u = u[i+3:]
+			}
+			if i := strings.IndexAny(u, "?#"); i >= 0 {
+				u = u[:i]
+			}
+			if i := strings.Index(u, "/"); i >= 0 {
+				p := strings.TrimRight(u[i:], "/")
+				if p != "" && p != "/" {
+					out[p] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// AuditorTools 是 auditor 角色可用的工具集：读列表复用 list_findings，
+// 读原文用 audit_get_findings，写库只有 consolidate_findings，判定不同用 keep_separate。
+func (t *ToolSet) AuditorTools() []actool.CoreTool {
+	return []actool.CoreTool{
+		t.listFindings(),
+		t.auditGetFindings(),
+		t.consolidateFindings(),
+		t.keepSeparate(),
 	}
 }

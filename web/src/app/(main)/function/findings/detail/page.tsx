@@ -4,12 +4,22 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
-import { ArrowLeftIcon, ArrowUpRightIcon, BotIcon, FileTextIcon, Loader2Icon, ShieldAlertIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowUpRightIcon,
+  BotIcon,
+  DownloadIcon,
+  FileTextIcon,
+  Loader2Icon,
+  RefreshCwIcon,
+  ShieldAlertIcon,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
 import { FindingAutoChat } from "@/components/finding-auto-chat";
+import { FindingDownloadDialog } from "@/components/finding-download-dialog";
 import { FindingReproductionPanel } from "@/components/finding-reproduction-panel";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
@@ -27,6 +37,7 @@ import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingStatus, Severity } from "@/lib/types";
+import { BACK_TO_PARAM, backTo, withFrom } from "@/lib/utils";
 
 import { FindingLineageView } from "./lineage";
 
@@ -70,7 +81,12 @@ function FindingDetailInner() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const contextTaskId = searchParams.get("context_task") ?? "";
-  const backHref = contextTaskId ? `/function/tasks/detail?id=${contextTaskId}&tab=findings` : "/function/findings";
+  // 没有 from 时：从任务详情“发现”Tab 进来的回该 Tab，否则回发现列表。
+  const fallbackHref = contextTaskId ? `/function/tasks/detail?id=${contextTaskId}&tab=findings` : "/function/findings";
+  // 返回按钮回到来的那一页（列表 / 任务详情的某个 tab / 仪表盘…）；没有合法的 from 时按上面的规则回退。
+  const backHref = backTo(searchParams.get(BACK_TO_PARAM), fallbackHref);
+  // 本页地址：页内跳任务详情时带上它，任务详情的返回就能回到这里。
+  const hereUrl = `/function/findings/detail?${searchParams.toString()}`;
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
   const [tab, setTab] = React.useState("overview");
@@ -78,6 +94,9 @@ function FindingDetailInner() {
   const [autoChatOpen, setAutoChatOpen] = React.useState(false);
   const [reportChatOpen, setReportChatOpen] = React.useState(false);
   const title = finding?.name || finding?.vulnclass || ui("screen.54b89f90127458");
+  // 产物下载：一个 finding 一个包（只含这条漏洞的东西）。
+  const [downloadOpen, setDownloadOpen] = React.useState(false);
+  const [auditing, setAuditing] = React.useState(false);
 
   const load = React.useCallback(() => {
     if (!id) {
@@ -93,6 +112,20 @@ function FindingDetailInner() {
   React.useEffect(() => {
     load();
   }, [load]);
+
+  // 重新判重：把这条漏洞强制送进审计队列（忽略此前的审计结论），由审计 Agent 复查重复。
+  const reaudit = React.useCallback(async () => {
+    if (!finding || auditing) return;
+    setAuditing(true);
+    try {
+      await api.auditFinding(finding.id);
+      toast.success(`#${finding.id} 已加入判重队列，10 秒后开跑，稍后刷新查看结果`);
+    } catch (e) {
+      toast.error("送审判重失败：" + (e as Error).message);
+    } finally {
+      setAuditing(false);
+    }
+  }, [auditing, finding]);
 
   const changeSeverity = React.useCallback(
     async (next: Severity) => {
@@ -151,10 +184,11 @@ function FindingDetailInner() {
         <p className="text-muted-foreground">
           {loaded ? ui("screen.ffa4db03812c67", { v0: id }) : ui("screen.4927a53bcc886a")}
         </p>
+        {loaded && <p className="max-w-md text-xs text-muted-foreground">{ui("screen.40c115980f45af")}</p>}
         {loaded && (
           <Button asChild variant="outline">
             <Link href={backHref}>
-              <ArrowLeftIcon /> {ui("screen.70905680979626")}
+              <ArrowLeftIcon /> {ui("screen.572cf45ba43634")}
             </Link>
           </Button>
         )}
@@ -172,7 +206,7 @@ function FindingDetailInner() {
           <div className="flex flex-wrap items-center gap-2">
             <SidebarTrigger className="-ml-1" />
             <Button asChild variant="ghost" size="icon" className="size-7">
-              <Link href={backHref}>
+              <Link href={backHref} title="返回上一页">
                 <ArrowLeftIcon />
               </Link>
             </Button>
@@ -221,6 +255,48 @@ function FindingDetailInner() {
                 {finding.source_task_id} {ui("screen.8feecd4f35005e")}
               </Badge>
             )}
+            {finding.audited_at && (
+              <Badge
+                variant="outline"
+                className={
+                  finding.audit_result === "error"
+                    ? "text-destructive"
+                    : finding.audit_result === "skipped"
+                      ? "text-muted-foreground"
+                      : undefined
+                }
+                title={`审计时间 ${fmtTime(finding.audited_at, ui)}${
+                  finding.audit_result === "skipped" ? "｜已跳过（未参与判重，可重新判重）" : ""
+                }${finding.audit_result === "error" ? "｜判重失败（可重新判重）" : ""}`}
+              >
+                {AUDIT_RESULT_LABEL[finding.audit_result ?? ""] ?? "已判重"}
+              </Badge>
+            )}
+            <div className="ml-auto flex items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs"
+                onClick={() => setDownloadOpen(true)}
+                title="下载这条漏洞的报告、PoC、复现视频与证据"
+              >
+                <DownloadIcon className="size-3.5" />
+                下载产物
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs"
+                onClick={reaudit}
+                disabled={auditing}
+                title="让审计 Agent 复查这条漏洞是否与其他条目重复；重复的会合并成一条新漏洞"
+              >
+                <RefreshCwIcon className={auditing ? "size-3.5 animate-spin" : "size-3.5"} />
+                重新判重
+              </Button>
+            </div>
           </div>
           <TabsList>
             <TabsTrigger value="overview">{ui("screen.fea405f9b01d14")}</TabsTrigger>
@@ -245,6 +321,40 @@ function FindingDetailInner() {
                     </p>
                   </CardContent>
                 </Card>
+                {finding.merged_from && finding.merged_from.length > 0 && (
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-sm">整合自 {finding.merged_from.length} 条</CardTitle>
+                    </CardHeader>
+                    <CardContent className="flex flex-col divide-y">
+                      {finding.merged_from.map((m) => (
+                        <div key={m.id} className="flex items-start justify-between gap-3 py-2 first:pt-0 last:pb-0">
+                          <div className="flex min-w-0 flex-col gap-0.5">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-xs">#{m.id}</code>
+                              <span className="truncate text-sm">
+                                {m.name || m.vulnclass || ui("screen.54b89f90127458")}
+                              </span>
+                            </div>
+                            {m.summary && <span className="truncate text-xs text-muted-foreground">{m.summary}</span>}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {m.task_id && (
+                              <Link
+                                href={withFrom(`/function/tasks/detail?id=${m.task_id}`, hereUrl)}
+                                className="text-xs text-primary hover:underline"
+                              >
+                                {ui("screen.f4fc8dc74e621b", { v0: m.task_id })}
+                              </Link>
+                            )}
+                            {m.severity && <StatusBadge domain="severity" value={m.severity} dot />}
+                            {m.ts && <span className="text-xs text-muted-foreground">{fmtTime(m.ts, ui)}</span>}
+                          </div>
+                        </div>
+                      ))}
+                    </CardContent>
+                  </Card>
+                )}
                 {structuredReproduction ? (
                   <FindingReproductionPanel finding={finding} contextTask={contextTaskId || undefined} />
                 ) : (
@@ -385,11 +495,11 @@ function FindingDetailInner() {
                       )}
                     </FieldRow>
 
-                    {/* 涉及资产 */}
+                    {/* 涉及组件 */}
                     <FieldRow label={ui("screen.9747b6a94b737f")}>
-                      {finding.assets && finding.assets.length > 0 ? (
+                      {finding.components && finding.components.length > 0 ? (
                         <div className="flex flex-wrap justify-end gap-1">
-                          {finding.assets.map((a) => (
+                          {finding.components.map((a) => (
                             <code
                               key={a.id}
                               className="max-w-[16rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
@@ -408,7 +518,7 @@ function FindingDetailInner() {
                     <FieldRow label={ui("screen.9f232c4d19886f")}>
                       {finding.task_id ? (
                         <Link
-                          href={`/function/tasks/detail?id=${finding.task_id}`}
+                          href={withFrom(`/function/tasks/detail?id=${finding.task_id}`, hereUrl)}
                           className="inline-flex max-w-[16rem] items-center gap-1 text-primary hover:underline"
                           title={finding.task_description}
                         >
@@ -430,6 +540,7 @@ function FindingDetailInner() {
                   key={`retest:${id}`}
                   findingId={id}
                   readOnly={finding.inherited}
+                  from={hereUrl}
                   onCompleted={load}
                 />
               </div>
@@ -441,6 +552,9 @@ function FindingDetailInner() {
             <FindingLineageView findingId={finding.id} />
           </TabsContent>
         </div>
+        {downloadOpen ? (
+          <FindingDownloadDialog findingIds={[finding.id]} findingName={title} onClose={() => setDownloadOpen(false)} />
+        ) : null}
       </Tabs>
       <FindingAutoChat findingId={finding.id} findingTitle={title} open={autoChatOpen} onOpenChange={setAutoChatOpen} />
       <FindingAutoChat
@@ -457,6 +571,16 @@ function FindingDetailInner() {
     </>
   );
 }
+
+// AUDIT_RESULT_LABEL 把审计结论翻译成徽标文案：merged=整合产物、distinct=已判重、
+// skipped=判重被跳过（未真正审）、error=判重失败。以前只看 merged，其它一律显示"已判重"，
+// 让人误以为跳过/失败的条目已经审过了。
+const AUDIT_RESULT_LABEL: Record<string, string> = {
+  merged: "整合产物",
+  distinct: "已判重",
+  skipped: "判重已跳过",
+  error: "判重失败",
+};
 
 // useSearchParams must sit under a Suspense boundary for static export.
 export default function FindingDetailPage() {

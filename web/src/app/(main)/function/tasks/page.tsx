@@ -18,6 +18,7 @@ import {
 } from "@dnd-kit/core";
 import type { TFunction } from "i18next";
 import {
+  AlertTriangleIcon,
   ArchiveIcon,
   ArrowDownIcon,
   ArrowUpDownIcon,
@@ -29,6 +30,7 @@ import {
   GlobeOffIcon,
   GripVerticalIcon,
   Loader2Icon,
+  PackageIcon,
   PaperclipIcon,
   PauseIcon,
   PencilIcon,
@@ -48,7 +50,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
 import { DateSelect } from "@/components/date-select";
 import { RemarkEditor } from "@/components/remark-editor";
 import { StatusBadge } from "@/components/status-badge";
@@ -131,7 +132,6 @@ import { api, type ScheduleInput } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
-  AssetInterceptRuleInput,
   ChatAttachment,
   Company,
   DeleteTaskOptions,
@@ -144,7 +144,7 @@ import type {
   TaskStatus,
 } from "@/lib/types";
 import { MAX_TASK_REMARK_RUNES, MAX_TASK_WORKER_COUNT, parseWorkerCountInput } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, withFrom } from "@/lib/utils";
 
 // fmtBytes renders a human file size for the upload manifest.
 function fmtBytes(n: number): string {
@@ -167,6 +167,22 @@ function appendUploads(desc: string, atts: ChatAttachment[]): string {
   }
   const head = desc.trim() ? `${desc.replace(/\s*$/, "")}\n\n` : "";
   return `${head}${UPLOAD_MARKER} worker 可用 Read/Bash 按路径打开：\n${bullets}\n`;
+}
+
+// CREDENTIALS_MARKER labels the optional test-credentials block merged into the task
+// description at submit time. Kept in its own input (not the editable description box) so
+// it never interferes with templates/uploads; folded in only when creating, so the
+// backend / API / agent paths stay unchanged — the credentials just ride inside description.
+const CREDENTIALS_MARKER = "【可用凭证（测试授权）】";
+
+// mergeCredentials appends the trimmed credentials as one marked block to the end of the
+// description. Empty credentials return the description untouched.
+function mergeCredentials(desc: string, creds: string): string {
+  const c = creds.trim();
+  if (!c) return desc;
+  const head = desc.replace(/\s*$/, "");
+  const sep = head ? "\n\n" : "";
+  return `${head}${sep}${CREDENTIALS_MARKER}\n${c}\n`;
 }
 
 // POLL_MS is the task-list refresh interval. Task state moves on the server (planner /
@@ -211,8 +227,10 @@ type DeleteCounts = Omit<DeleteTaskResult, "deleted" | "cleanup_warning">;
 
 function deleteDetails(result: DeleteCounts, translate: TFunction): string[] {
   const details: string[] = [];
-  if (result.assets_deleted > 0) details.push(translate("taskUI.deletedAssets", { count: result.assets_deleted }));
-  if (result.assets_detached > 0) details.push(translate("taskUI.detachedAssets", { count: result.assets_detached }));
+  if (result.components_deleted > 0)
+    details.push(translate("taskUI.deletedAssets", { count: result.components_deleted }));
+  if (result.components_detached > 0)
+    details.push(translate("taskUI.detachedAssets", { count: result.components_detached }));
   if (result.traffic_deleted > 0) details.push(translate("taskUI.deletedTraffic", { count: result.traffic_deleted }));
   if (result.files_deleted) details.push(translate("taskUI.filesDeleted"));
   if (result.findings_deleted > 0)
@@ -743,13 +761,13 @@ export default function TasksPage() {
     [load, liveT],
   );
 
-  // deleteTasks 逐个删除所选任务:后端没有批量接口,且单次删除会连带清理资产/流量/文件,
+  // deleteTasks 逐个删除所选任务:后端没有批量接口,且单次删除会连带清理组件关联/流量/文件,
   // 串行执行以免一次性打爆后端;成功的从选中集移除,失败的保留以便重试。
   const deleteTasks = React.useCallback(
     async (ids: string[], options: DeleteTaskOptions, onProgress: (done: number) => void) => {
       const total: DeleteCounts = {
-        assets_deleted: 0,
-        assets_detached: 0,
+        components_deleted: 0,
+        components_detached: 0,
         traffic_deleted: 0,
         files_deleted: false,
         findings_deleted: 0,
@@ -762,8 +780,8 @@ export default function TasksPage() {
       for (const id of ids) {
         try {
           const r = await api.deleteTask(id, options);
-          total.assets_deleted += r.assets_deleted;
-          total.assets_detached += r.assets_detached;
+          total.components_deleted += r.components_deleted;
+          total.components_detached += r.components_detached;
           total.traffic_deleted += r.traffic_deleted;
           total.files_deleted = total.files_deleted || r.files_deleted;
           total.findings_deleted += r.findings_deleted;
@@ -1165,7 +1183,7 @@ export default function TasksPage() {
                       align="right"
                       onSort={sortTasksBy}
                     />
-                    <TableHead className={cn("text-right", !visibleColumns.tokens && "hidden")}>Token</TableHead>
+                    <TableHead className={cn("text-center", !visibleColumns.tokens && "hidden")}>Token</TableHead>
                     <TableHead className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
                       {translate("taskUI.actions")}
                     </TableHead>
@@ -1461,7 +1479,7 @@ const TaskRow = React.memo(function TaskRow({
         <code className="bg-muted rounded px-1.5 py-0.5 font-mono text-xs">{task.id}</code>
       </TableCell>
       <TableCell className={cn("font-medium", !visibleColumns.name && "hidden")}>
-        <div className="flex max-w-xs items-center gap-2">
+        <div className="flex max-w-[110px] min-w-0 items-center gap-2">
           <TaskNameEditor task={task} onRename={onRename} />
           {task.active && <StarIcon className="size-4 shrink-0 fill-amber-400 text-amber-400" />}
           {taskIsPinned(task) && (
@@ -1476,17 +1494,21 @@ const TaskRow = React.memo(function TaskRow({
           onSave={(remark) => onRemark(task, remark)}
         />
       </TableCell>
-      <TableCell className={cn("text-muted-foreground max-w-40", !visibleColumns.description && "hidden")}>
-        <Link
-          href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
-          className="block truncate rounded-sm hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          title={task.description}
-        >
-          {task.description}
-        </Link>
+      <TableCell className={cn("text-muted-foreground", !visibleColumns.description && "hidden")}>
+        <div className="max-w-[70px]">
+          <Link
+            href={withFrom(`/function/tasks/detail?id=${encodeURIComponent(task.id)}`, "/function/tasks")}
+            className="block truncate rounded-sm hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            title={task.description}
+          >
+            {task.description}
+          </Link>
+        </div>
       </TableCell>
-      <TableCell className="text-muted-foreground max-w-40 truncate" title={task.goal}>
-        {task.goal}
+      <TableCell className="text-muted-foreground">
+        <div className="max-w-[70px] truncate" title={task.goal}>
+          {task.goal}
+        </div>
       </TableCell>
       <TableCell className={cn(!visibleColumns.status && "hidden")}>
         <StatusBadge domain="task" value={task.status} stopReason={task.stop_reason} dot />
@@ -1568,7 +1590,7 @@ const TaskRow = React.memo(function TaskRow({
         })()}
       </TableCell>
       <TableCell
-        className={cn("text-right text-xs whitespace-nowrap tabular-nums", !visibleColumns.tokens && "hidden")}
+        className={cn("text-center text-xs whitespace-nowrap tabular-nums", !visibleColumns.tokens && "hidden")}
         title={
           task.tokens
             ? translate("taskUI.tokens", {
@@ -1597,7 +1619,7 @@ const TaskRow = React.memo(function TaskRow({
           <TaskGlobalAssetsAction task={task} onToggle={onToggleGlobalAssets} />
           <TaskActionTooltip label={translate("taskUI.viewTask")} description={translate("taskUI.viewTaskHelp")}>
             <Button size="icon" variant="ghost" asChild aria-label={translate("taskUI.viewTask")}>
-              <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}>
+              <Link href={withFrom(`/function/tasks/detail?id=${encodeURIComponent(task.id)}`, "/function/tasks")}>
                 <EyeIcon />
               </Link>
             </Button>
@@ -1705,7 +1727,7 @@ function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task,
   return (
     <div className="flex min-w-0 items-center gap-1">
       <Link
-        href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
+        href={withFrom(`/function/tasks/detail?id=${encodeURIComponent(task.id)}`, "/function/tasks")}
         className="min-w-0 truncate rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         title={task.name?.trim() ? task.name : task.description}
       >
@@ -2469,7 +2491,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
 }
 
 const emptyDeleteOptions = (): DeleteTaskOptions => ({
-  delete_assets: false,
+  delete_components: false,
   delete_traffic: false,
   delete_files: false,
   delete_findings: false,
@@ -2477,7 +2499,7 @@ const emptyDeleteOptions = (): DeleteTaskOptions => ({
 });
 
 const deleteOptionKeys: (keyof DeleteTaskOptions)[] = [
-  "delete_assets",
+  "delete_components",
   "delete_traffic",
   "delete_files",
   "delete_findings",
@@ -2513,7 +2535,7 @@ function DeleteOptionFields({
 
   const updateAllOptions = (checked: boolean) => {
     onOptionsChange({
-      delete_assets: checked,
+      delete_components: checked,
       delete_traffic: checked,
       delete_files: checked,
       delete_findings: checked,
@@ -2538,12 +2560,12 @@ function DeleteOptionFields({
         </Field>
         <Field orientation="horizontal">
           <Checkbox
-            id={`delete-assets-${idPrefix}`}
-            checked={options.delete_assets}
-            onCheckedChange={(checked) => updateOption("delete_assets", checked === true)}
+            id={`delete-components-${idPrefix}`}
+            checked={options.delete_components}
+            onCheckedChange={(checked) => updateOption("delete_components", checked === true)}
           />
           <FieldContent>
-            <FieldLabel htmlFor={`delete-assets-${idPrefix}`}>{translate("taskUI.linkedAssets")}</FieldLabel>
+            <FieldLabel htmlFor={`delete-components-${idPrefix}`}>{translate("taskUI.linkedAssets")}</FieldLabel>
             <FieldDescription>{translate("taskUI.deleteAssetsHelp")}</FieldDescription>
           </FieldContent>
         </Field>
@@ -3092,7 +3114,7 @@ function CompanyPicker({
                       {company?.name ?? translate("taskUI.companyId", { id: companyID })}
                     </span>
                     <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
-                      {translate("taskUI.assetCount", { count: company?.asset_count ?? 0 })}
+                      {translate("taskUI.assetCount", { count: company?.component_count ?? 0 })}
                     </span>
                   </div>
                   {company && (
@@ -3190,7 +3212,10 @@ function DraggableCategoryTask({ task, disabled, moving }: { task: Task; disable
       </ItemMedia>
       <ItemContent className="min-w-0">
         <ItemTitle className="w-full min-w-0">
-          <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`} className="truncate hover:underline">
+          <Link
+            href={withFrom(`/function/tasks/detail?id=${encodeURIComponent(task.id)}`, "/function/tasks")}
+            className="truncate hover:underline"
+          >
             {task.name?.trim() || task.description || translate("taskUI.taskId", { id: task.id })}
           </Link>
         </ItemTitle>
@@ -3589,6 +3614,7 @@ function CreateTaskSheet({
   const [categoryID, setCategoryID] = React.useState<number | undefined>(undefined);
   const [description, setDescription] = React.useState("");
   const [goal, setGoal] = React.useState("");
+  const [credentials, setCredentials] = React.useState(""); // 可选测试凭证；提交时合并进描述，不改后端/接口/Agent 逻辑
   const [selectedTemplateID, setSelectedTemplateID] = React.useState<number | null>(null);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [companies, setCompanies] = React.useState<Company[]>([]);
@@ -3603,9 +3629,12 @@ function CreateTaskSheet({
   const [heartbeatMin, setHeartbeatMin] = React.useState("10"); // planner 心跳(分钟);默认10,下限10(与后端一致)
   const [seedFirstIntent, setSeedFirstIntent] = React.useState(false); // 创建时下发种子意图,worker 免等首轮 planner 直接开跑;默认关闭,走标准先规划再执行
   const [shareGlobalAssets, setShareGlobalAssets] = React.useState(false);
-  const [coverageEnabled, setCoverageEnabled] = React.useState(true); // 资产覆盖度功能;默认开。关闭=不计算/展示覆盖度、不累积范围、隐藏范围类工具(company 关联不受影响)
+  const [coverageEnabled, setCoverageEnabled] = React.useState(true); // 组件覆盖度功能;默认开。关闭=不计算/展示覆盖度、不累积范围、隐藏范围类工具(company 关联不受影响)
+  // 固件厂商/版本（都可空）：填了就以此为准（人可覆盖）；留空则等 agent 从固件里识别。
+  // 与「组件自己的版本/厂商」是两回事，只作用于固件本身。
+  const [fwVendor, setFwVendor] = React.useState("");
+  const [fwVersion, setFwVersion] = React.useState("");
   const [workerCount, setWorkerCount] = React.useState(""); // 本任务 Worker 数;空/0=用全局默认
-  const [interceptRules, setInterceptRules] = React.useState<AssetInterceptRuleInput[]>([]); // 任务级资产拦截规则(仅本任务生效,不进全局表)
   const [scheduleEnabled, setScheduleEnabled] = React.useState(false);
   const [schedule, setSchedule] = React.useState<ScheduleInput>({
     name: "",
@@ -3621,6 +3650,17 @@ function CreateTaskSheet({
   // 方式1 文件上传:建任务前把文件暂存到 drafts/<draftId>/uploads/,拿回绝对路径追加进描述。
   const [uploading, setUploading] = React.useState(false);
   const [uploadCount, setUploadCount] = React.useState(0);
+  // 固件：独立按钮选择（不按后缀猜），建任务后直接上传到 tasks/<id>/firmware/ 并登记 scope。
+  const [firmwareFile, setFirmwareFile] = React.useState<File | null>(null);
+  // 建任务成功但固件上传失败 → 阻断态：任务已存在、firmware/ 却是空的。
+  // 关掉抽屉静默继续会让 worker 自己满盘找固件，所以这里保留任务 id 让用户重试/放弃。
+  const [pendingFirmware, setPendingFirmware] = React.useState<{
+    taskID: string;
+    name: string;
+    error: string;
+  } | null>(null);
+  const [firmwareBusy, setFirmwareBusy] = React.useState(false);
+  const firmwareInputRef = React.useRef<HTMLInputElement>(null);
   const draftIdRef = React.useRef<string>("");
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const sheetContentRef = React.useRef<HTMLDivElement>(null);
@@ -3677,11 +3717,13 @@ function CreateTaskSheet({
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // 下限 10min，与后端归一一致
-      await api.createTask({
+      // 可选凭证合并进描述末尾后一起提交；createTask 的字段与后端逻辑保持不变。
+      const finalDescription = mergeCredentials(description.trim(), credentials);
+      const created = await api.createTask({
         name: name.trim(),
         remark: remark.trim(),
         categoryId: categoryID,
-        description: description.trim(),
+        description: finalDescription,
         goal: goal.trim(),
         llmProfileIds: llmProfileIDs.map(Number),
         sourceTaskIds: sourceTaskIDs,
@@ -3698,46 +3740,25 @@ function CreateTaskSheet({
         schedule: scheduleEnabled
           ? { ...schedule, name: schedule.name.trim() || translate("taskUI.defaultSchedule"), task_ids: [] }
           : undefined,
-        interceptRules: interceptRules
-          .map((r) => ({ ...r, pattern: r.pattern.trim() }))
-          .filter((r) => r.pattern !== ""),
+        firmwareVendor: fwVendor.trim(),
+        firmwareVersion: fwVersion.trim(),
       });
+      // 固件：任务已建好，再把独立选中的固件直接传到 tasks/<id>/firmware/（后端算 sha256 并登记范围）。
+      // 上传失败必须【阻断】：任务已存在但 firmware/ 里没有文件，若静默继续，worker 会自己
+      // 满盘搜宿主机找固件（真发生过）。这里停住，让用户在抽屉里重试或明确放弃。
+      if (firmwareFile) {
+        try {
+          await api.uploadFirmware(created.id, firmwareFile, {
+            vendor: fwVendor.trim(),
+            version: fwVersion.trim(),
+          });
+        } catch (e) {
+          setPendingFirmware({ taskID: created.id, name: firmwareFile.name, error: (e as Error).message });
+          return; // 不重置表单、不关抽屉：由用户决定重试还是放弃
+        }
+      }
       toast.success(translate("taskUI.taskCreated"));
-      setName("");
-      setRemark("");
-      setCategoryID(undefined);
-      setDescription("");
-      setGoal("");
-      setSelectedTemplateID(null);
-      setSourceTaskIDs([]);
-      setCompanyIDs([]);
-      setLLMProfileIDs([]);
-      setTimeoutMin("");
-      setNoResultMin("");
-      setNoResultCount("1");
-      setNoResultSeverity("");
-      setHeartbeatMin("10");
-      setSeedFirstIntent(false);
-      setCoverageEnabled(true);
-      setShareGlobalAssets(false);
-      setWorkerCount("");
-      setInterceptRules([]);
-      setScheduleEnabled(false);
-      setSchedule({
-        name: translate("taskUI.defaultSchedule"),
-        schedule_type: "weekly",
-        end_date: "",
-        weekdays: [6, 7],
-        start_time: "18:00",
-        end_time: "",
-        task_ids: [],
-        timezone_mode: "beijing",
-        start_immediately: false,
-      });
-      setUploadCount(0);
-      draftIdRef.current = "";
-      setOpen(false);
-      onCreated();
+      resetAndClose();
     } catch (e) {
       toast.error(translate("taskUI.createError", { message: taskError(e, translate) }));
     } finally {
@@ -3745,8 +3766,86 @@ function CreateTaskSheet({
     }
   }
 
+  // resetAndClose 是「建任务流程彻底结束」的唯一收尾：清表单、关抽屉、通知列表刷新。
+  // 固件上传失败时【不调用它】——任务已存在但缺固件，必须让用户先处理（重试/放弃）。
+  function resetAndClose() {
+    setName("");
+    setRemark("");
+    setCategoryID(undefined);
+    setDescription("");
+    setGoal("");
+    setCredentials("");
+    setSelectedTemplateID(null);
+    setSourceTaskIDs([]);
+    setCompanyIDs([]);
+    setLLMProfileIDs([]);
+    setTimeoutMin("");
+    setNoResultMin("");
+    setNoResultCount("1");
+    setNoResultSeverity("");
+    setHeartbeatMin("10");
+    setSeedFirstIntent(false);
+    setCoverageEnabled(true);
+    setShareGlobalAssets(false);
+    setWorkerCount("");
+    setScheduleEnabled(false);
+    setSchedule({
+      name: translate("taskUI.defaultSchedule"),
+      schedule_type: "weekly",
+      end_date: "",
+      weekdays: [6, 7],
+      start_time: "18:00",
+      end_time: "",
+      task_ids: [],
+      timezone_mode: "beijing",
+      start_immediately: false,
+    });
+    setFwVendor("");
+    setFwVersion("");
+    setUploadCount(0);
+    setFirmwareFile(null);
+    setPendingFirmware(null);
+    draftIdRef.current = "";
+    setOpen(false);
+    onCreated();
+  }
+
+  // retryPendingFirmware 把同一个文件重传给「已创建」的那个任务（不再建新任务）。
+  async function retryPendingFirmware() {
+    if (!pendingFirmware || !firmwareFile) return;
+    setFirmwareBusy(true);
+    try {
+      await api.uploadFirmware(pendingFirmware.taskID, firmwareFile, {
+        vendor: fwVendor.trim(),
+        version: fwVersion.trim(),
+      });
+      resetAndClose();
+      toast.success("任务已创建，固件已上传");
+    } catch (e) {
+      setPendingFirmware((prev) => (prev ? { ...prev, error: (e as Error).message } : prev));
+    } finally {
+      setFirmwareBusy(false);
+    }
+  }
+
+  // abandonPendingFirmware 是用户显式放弃：任务保留（其它字段都有效），
+  // 固件之后可在任务概览的「固件」处补传。
+  function abandonPendingFirmware() {
+    setPendingFirmware(null);
+    resetAndClose();
+    toast.warning("任务已创建，但固件未上传：可在任务概览的「固件」处补传");
+  }
+
   return (
-    <Sheet open={open} onOpenChange={setOpen}>
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        // 固件上传失败还没处理时不准关抽屉：关掉就等于"任务建好了、也不知道缺固件"，
+        // 正是这次踩坑的路径。要走就走下面的「重试 / 放弃」两个显式动作。
+        if (!next && pendingFirmware) return;
+        setOpen(next);
+      }}
+    >
       <SheetTrigger asChild>
         <Button size="sm">
           <PlusIcon /> {translate("taskUI.newTask")}
@@ -3771,7 +3870,6 @@ function CreateTaskSheet({
               goal={goal}
               remark={remark}
               categoryID={categoryID}
-              interceptRules={interceptRules}
               workerCount={workerCount}
               selectedTemplateID={selectedTemplateID}
               onSelectedTemplateIDChange={setSelectedTemplateID}
@@ -3780,7 +3878,6 @@ function CreateTaskSheet({
                 setGoal(template.goal);
                 setRemark(template.remark ?? "");
                 setCategoryID(template.category_id ?? undefined);
-                setInterceptRules(template.intercept_rules ?? []);
                 setWorkerCount(template.worker_count ? String(template.worker_count) : "");
                 setUploadCount(0);
               }}
@@ -3806,6 +3903,32 @@ function CreateTaskSheet({
                 onChange={(e) => setRemark(e.target.value)}
               />
             </div>
+            {/* 固件厂商/版本：一个固件（sha256）只有一份值，人填了就以你为准、可再改；
+                Agent 只能补空、不能覆盖。留空则由 Agent 从固件里识别。 */}
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="grid gap-2">
+                <Label htmlFor="fw-vendor">固件厂商（可选）</Label>
+                <Input
+                  id="fw-vendor"
+                  placeholder="如 Tenda / Xiaomi"
+                  value={fwVendor}
+                  onChange={(e) => setFwVendor(e.target.value)}
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="fw-version">固件版本（可选）</Label>
+                <Input
+                  id="fw-version"
+                  placeholder="如 15.03.05.19"
+                  value={fwVersion}
+                  onChange={(e) => setFwVersion(e.target.value)}
+                />
+              </div>
+            </div>
+            <p className="text-muted-foreground -mt-2 text-xs">
+              这两项只描述固件本身（同一固件全局唯一）。填了就按你填的算，之后 Agent 不会再覆盖；留空则由 Agent
+              从固件里识别。组件自身的版本/厂商另算，不受影响。
+            </p>
             <Field>
               <FieldLabel htmlFor="task-category">{translate("taskUI.category")}</FieldLabel>
               <CategoryPicker
@@ -3982,6 +4105,61 @@ function CreateTaskSheet({
                     : translate("taskUI.uploadHelp")}
                 </span>
               </div>
+              {/* 固件：独立按钮（不按后缀猜），建任务后直接落到 tasks/<id>/firmware/，
+                  同时算 sha256 并登记一条 kind=firmware 的任务范围。 */}
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={firmwareInputRef}
+                  type="file"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null;
+                    setFirmwareFile(f);
+                    if (f) {
+                      setGoal((prev) =>
+                        prev.trim()
+                          ? prev
+                          : `只审计 ${f.name} 固件（位于任务工作目录 firmware/ 下），如有靶机，允许进行无害化测试`,
+                      );
+                    }
+                    if (firmwareInputRef.current) firmwareInputRef.current.value = "";
+                  }}
+                />
+                <Button type="button" variant="outline" size="sm" onClick={() => firmwareInputRef.current?.click()}>
+                  <PackageIcon />
+                  上传固件
+                </Button>
+                {firmwareFile ? (
+                  <span className="text-xs">
+                    <span className="font-mono">{firmwareFile.name}</span>
+                    <span className="text-muted-foreground">（{fmtBytes(firmwareFile.size)}）</span>
+                    <button
+                      type="button"
+                      className="text-muted-foreground ml-2 underline"
+                      onClick={() => setFirmwareFile(null)}
+                    >
+                      移除
+                    </button>
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground text-xs">
+                    固件单独上传：落到任务目录 firmware/ 下，自动算 sha256 并登记为任务范围
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="credentials">可用凭证（可选）</Label>
+              <Textarea
+                id="credentials"
+                className="min-h-24"
+                placeholder="若对目标有测试授权的账号密码 / API Key / Token 等，可填在此处；例如：后台 admin / Test@123"
+                value={credentials}
+                onChange={(e) => setCredentials(e.target.value)}
+              />
+              <span className="text-muted-foreground text-xs">
+                可选。提交时会作为「{CREDENTIALS_MARKER}」区块合并到描述末尾一并交给 Agent；留空则不添加。
+              </span>
             </div>
             <div className="grid gap-2">
               <Label htmlFor="goal">{translate("taskUI.goal")}</Label>
@@ -4023,11 +4201,6 @@ function CreateTaskSheet({
                 portalContainer={sheetContentRef}
               />
               <FieldDescription>{translate("taskUI.companyScopeHelp")}</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="task-intercept-rules">{translate("taskUI.interceptOptional")}</FieldLabel>
-              <AssetInterceptRulesEditor value={interceptRules} onChange={setInterceptRules} />
-              <FieldDescription>{translate("taskUI.interceptHelp")}</FieldDescription>
             </Field>
             <Field>
               <FieldLabel htmlFor="llm-profiles">{translate("taskUI.llmChain")}</FieldLabel>
@@ -4166,11 +4339,38 @@ function CreateTaskSheet({
           </div>
         </div>
 
+        {pendingFirmware && (
+          <div className="border-destructive/40 bg-destructive/5 border-t px-6 py-4">
+            <div className="border-destructive/40 flex flex-col gap-2 rounded-md border p-3">
+              <p className="text-destructive flex items-center gap-1.5 text-sm font-medium">
+                <AlertTriangleIcon className="size-4" />
+                任务 #{pendingFirmware.taskID} 已创建，但固件「{pendingFirmware.name}」上传失败
+              </p>
+              <p className="text-muted-foreground text-xs break-all">{pendingFirmware.error}</p>
+              <p className="text-xs">
+                现在 firmware/ 目录里是空的，直接继续会让 agent 自己到宿主机上满盘找固件。
+                请先重试上传，或明确放弃后到任务概览里补传。
+              </p>
+              <div className="flex items-center gap-2">
+                <Button size="sm" disabled={firmwareBusy || !firmwareFile} onClick={() => void retryPendingFirmware()}>
+                  {firmwareBusy && <Spinner data-icon="inline-start" />}
+                  {firmwareBusy ? "重传中" : "重试上传"}
+                </Button>
+                <Button size="sm" variant="outline" disabled={firmwareBusy} onClick={abandonPendingFirmware}>
+                  放弃（固件缺失，稍后补传）
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
         <SheetFooter className="flex-row justify-end gap-2 border-t p-4">
           <SheetClose asChild>
-            <Button variant="outline">{translate("taskUI.cancel")}</Button>
+            <Button variant="outline" disabled={!!pendingFirmware}>
+              {translate("taskUI.cancel")}
+            </Button>
           </SheetClose>
-          <Button onClick={createTask} disabled={creating || uploading}>
+          <Button onClick={createTask} disabled={creating || uploading || !!pendingFirmware}>
             {creating && <Spinner data-icon="inline-start" />}
             {creating ? translate("taskUI.creating") : translate("taskUI.create")}
           </Button>

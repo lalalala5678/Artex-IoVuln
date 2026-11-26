@@ -13,6 +13,10 @@ import (
 	"testing"
 )
 
+// releaseTransport is the RoundTripper helper RuoJi6's download tests were written against.
+// ARTEX-IOT's github_test.go defines the same shape under the name updateTransportFunc.
+type releaseTransport = updateTransportFunc
+
 func TestStageDownloadAndVerify(t *testing.T) {
 	requireUnix(t)
 	var archive bytes.Buffer
