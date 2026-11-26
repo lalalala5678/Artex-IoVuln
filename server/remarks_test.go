@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -39,7 +40,6 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	originalLifecycle := task.lifecycleSnapshot()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
@@ -48,6 +48,14 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := s.Handler()
+	// 新任务的首次准入（bootstrap）由任务的唤醒触发：没有配置模型时引擎把它排进队列等待。
+	// 先主动触发一次并等它落定，再开始保存备注；否则这次准入会被第一次保存顺带唤醒、恰好落在
+	// 它的前后之间，被误判成"保存改变了执行状态"（经 HTTP 创建的任务在创建时就已走过这一步）。
+	task.Notify()
+	deadline := time.Now().Add(5 * time.Second)
+	for !task.lifecycleSnapshot().Queued && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 	request := func(path, body string, authenticated bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(body))
 		if authenticated {
@@ -63,6 +71,9 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			for _, remark := range []string{"  中文备注 📝\n第二行 <script>alert(1)</script>  ", strings.Repeat("📝", maxRemarkRunes), ""} {
 				body, _ := json.Marshal(map[string]string{"remark": remark})
+				// 基线取每次保存之前的状态：服务启动时引擎会按并发上限给任务排队（共享测试库里还有
+				// 别的用例留下的任务），那是准入结果，不是保存备注造成的；保存本身不得改变它。
+				before := task.lifecycleSnapshot()
 				rec := request(path, string(body), true)
 				if rec.Code != http.StatusOK {
 					t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
@@ -100,8 +111,8 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 						t.Fatal("task DTO lost remark or changed goal")
 					}
 					state := task.lifecycleSnapshot()
-					if state.Status != originalLifecycle.Status || state.Paused != originalLifecycle.Paused || state.Queued != originalLifecycle.Queued {
-						t.Fatal("remark changed task lifecycle")
+					if state.Status != before.Status || state.Paused != before.Paused || state.Queued != before.Queued {
+						t.Fatalf("remark changed task lifecycle: before %+v, after %+v", before, state)
 					}
 				} else {
 					persisted, err := m.pg.GetTaskSchedule(schedule.ID)

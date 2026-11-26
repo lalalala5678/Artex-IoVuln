@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -62,7 +61,7 @@ ON CONFLICT (key) DO UPDATE SET system=true, agents=EXCLUDED.agents`, row.key, r
 	})
 
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := startTestServer(t, m, td, td, td)
 	h := s.Handler()
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
