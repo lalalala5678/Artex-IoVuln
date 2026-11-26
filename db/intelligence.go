@@ -20,13 +20,13 @@ var ErrIntelligenceInvalid = errors.New("invalid intelligence")
 var ErrIntelligenceNotFound = errors.New("intelligence not found")
 
 type IntelligenceInput struct {
-	Kind       string  `json:"kind"`
-	Title      string  `json:"title"`
-	Content    string  `json:"content"`
-	Evidence   string  `json:"evidence"`
-	Confidence string  `json:"confidence"`
-	Status     string  `json:"status"`
-	AssetIDs   []int64 `json:"asset_ids"`
+	Kind         string  `json:"kind"`
+	Title        string  `json:"title"`
+	Content      string  `json:"content"`
+	Evidence     string  `json:"evidence"`
+	Confidence   string  `json:"confidence"`
+	Status       string  `json:"status"`
+	ComponentIDs []int64 `json:"component_ids"`
 }
 type Intelligence struct {
 	IntelligenceInput
@@ -41,13 +41,13 @@ type Intelligence struct {
 	Credentials   *CredentialAnalysis `json:"credentials,omitempty"`
 }
 type IntelligenceFilter struct {
-	TaskID  int64
-	AssetID int64
-	Kind    string
-	Status  string
-	Query   string
-	Limit   int
-	Offset  int
+	TaskID      int64
+	ComponentID int64
+	Kind        string
+	Status      string
+	Query       string
+	Limit       int
+	Offset      int
 }
 type IntelligencePage struct {
 	Items                    []*Intelligence `json:"items"`
@@ -77,8 +77,8 @@ func NormalizeIntelligence(in IntelligenceInput) (IntelligenceInput, error) {
 	if in.Title == "" || in.Content == "" || in.Evidence == "" {
 		return in, fmt.Errorf("%w: title/content/evidence 不能为空", ErrIntelligenceInvalid)
 	}
-	if utf8.RuneCountInString(in.Title) > 200 || len(in.Content) > 32768 || len(in.Evidence) > 8192 || len(in.AssetIDs) > 100 {
-		return in, fmt.Errorf("%w: 情报内容过长或关联资产过多", ErrIntelligenceInvalid)
+	if utf8.RuneCountInString(in.Title) > 200 || len(in.Content) > 32768 || len(in.Evidence) > 8192 || len(in.ComponentIDs) > 100 {
+		return in, fmt.Errorf("%w: 情报内容过长或关联组件过多", ErrIntelligenceInvalid)
 	}
 	if in.Confidence != "observed" && in.Confidence != "inferred" {
 		return in, fmt.Errorf("%w: confidence 必须为 observed/inferred", ErrIntelligenceInvalid)
@@ -101,9 +101,9 @@ func NormalizeIntelligence(in IntelligenceInput) (IntelligenceInput, error) {
 	}
 	seen := map[int64]bool{}
 	ids := []int64{}
-	for _, id := range in.AssetIDs {
+	for _, id := range in.ComponentIDs {
 		if id <= 0 {
-			return in, fmt.Errorf("%w: asset_ids 必须为正整数", ErrIntelligenceInvalid)
+			return in, fmt.Errorf("%w: component_ids 必须为正整数", ErrIntelligenceInvalid)
 		}
 		if !seen[id] {
 			seen[id] = true
@@ -111,7 +111,7 @@ func NormalizeIntelligence(in IntelligenceInput) (IntelligenceInput, error) {
 		}
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	in.AssetIDs = ids
+	in.ComponentIDs = ids
 	return in, nil
 }
 func intelligenceFingerprint(in IntelligenceInput) string {
@@ -121,9 +121,9 @@ func intelligenceFingerprint(in IntelligenceInput) string {
 		b, _ := json.Marshal(v)
 		content = string(b)
 	}
-	ids := make([]int64, 0, len(in.AssetIDs))
+	ids := make([]int64, 0, len(in.ComponentIDs))
 	seen := map[int64]bool{}
-	for _, id := range in.AssetIDs {
+	for _, id := range in.ComponentIDs {
 		if !seen[id] {
 			ids = append(ids, id)
 			seen[id] = true
@@ -135,7 +135,7 @@ func intelligenceFingerprint(in IntelligenceInput) string {
 	return hex.EncodeToString(sum[:])
 }
 
-const intelligenceCols = `id,task_id,node_id,kind,title,content,evidence,confidence,status,asset_ids,worker,created_at,updated_at,credential_analysis`
+const intelligenceCols = `id,task_id,node_id,kind,title,content,evidence,confidence,status,component_ids,worker,created_at,updated_at,credential_analysis`
 
 // Resolve provenance from the graph, never from a worker's display number.
 // A fact with ambiguous/missing parents deliberately has no exact session link.
@@ -147,8 +147,8 @@ const intelligenceSourceSession = `, COALESCE(
 
 func scanIntelligence(row interface{ Scan(...any) error }, withSource ...bool) (*Intelligence, error) {
 	item := &Intelligence{}
-	var assets, credentials []byte
-	dest := []any{&item.ID, &item.TaskID, &item.NodeID, &item.Kind, &item.Title, &item.Content, &item.Evidence, &item.Confidence, &item.Status, &assets, &item.Worker, &item.CreatedAt, &item.UpdatedAt, &credentials}
+	var components, credentials []byte
+	dest := []any{&item.ID, &item.TaskID, &item.NodeID, &item.Kind, &item.Title, &item.Content, &item.Evidence, &item.Confidence, &item.Status, &components, &item.Worker, &item.CreatedAt, &item.UpdatedAt, &credentials}
 	if len(withSource) > 0 && withSource[0] {
 		dest = append(dest, &item.SourceSession)
 	}
@@ -156,7 +156,7 @@ func scanIntelligence(row interface{ Scan(...any) error }, withSource ...bool) (
 	if err != nil {
 		return nil, err
 	}
-	if err = json.Unmarshal(assets, &item.AssetIDs); err != nil {
+	if err = json.Unmarshal(components, &item.ComponentIDs); err != nil {
 		return nil, err
 	}
 	if len(credentials) > 0 && string(credentials) != "null" {
@@ -198,23 +198,23 @@ func (d *DB) RecordIntelligence(ctx context.Context, taskID, nodeID int64, worke
 		}
 		node = &nodeID
 	}
-	if len(in.AssetIDs) > 0 {
+	if len(in.ComponentIDs) > 0 {
 		var count int
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM assets WHERE id=ANY($1::bigint[])`, in.AssetIDs).Scan(&count); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM components WHERE id=ANY($1::bigint[])`, in.ComponentIDs).Scan(&count); err != nil {
 			return nil, err
 		}
-		if count != len(in.AssetIDs) {
-			return nil, fmt.Errorf("%w: 关联资产不存在", ErrIntelligenceInvalid)
+		if count != len(in.ComponentIDs) {
+			return nil, fmt.Errorf("%w: 关联组件不存在", ErrIntelligenceInvalid)
 		}
 	}
-	assets, _ := json.Marshal(in.AssetIDs)
-	item, err := scanIntelligence(tx.QueryRowContext(ctx, `INSERT INTO task_intelligence(task_id,node_id,kind,title,content,evidence,confidence,status,asset_ids,worker,fingerprint)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
- ON CONFLICT(task_id,kind,fingerprint) DO UPDATE SET updated_at=now(),
- evidence=CASE WHEN task_intelligence.confidence='inferred' AND EXCLUDED.confidence='observed' OR task_intelligence.status IN ('unverified','suspected','pending') AND EXCLUDED.status NOT IN ('unverified','suspected','pending') THEN EXCLUDED.evidence ELSE task_intelligence.evidence END,
- confidence=CASE WHEN task_intelligence.confidence='observed' THEN 'observed' ELSE EXCLUDED.confidence END,
- status=CASE WHEN task_intelligence.status IN ('unverified','suspected','pending') THEN EXCLUDED.status ELSE task_intelligence.status END
- RETURNING `+intelligenceCols, taskID, node, in.Kind, in.Title, in.Content, in.Evidence, in.Confidence, in.Status, string(assets), worker, intelligenceFingerprint(in)))
+	components, _ := json.Marshal(in.ComponentIDs)
+	item, err := scanIntelligence(tx.QueryRowContext(ctx, `INSERT INTO task_intelligence(task_id,node_id,kind,title,content,evidence,confidence,status,component_ids,worker,fingerprint)
+	 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+	 ON CONFLICT(task_id,kind,fingerprint) DO UPDATE SET updated_at=now(),
+	 evidence=CASE WHEN task_intelligence.confidence='inferred' AND EXCLUDED.confidence='observed' OR task_intelligence.status IN ('unverified','suspected','pending') AND EXCLUDED.status NOT IN ('unverified','suspected','pending') THEN EXCLUDED.evidence ELSE task_intelligence.evidence END,
+	 confidence=CASE WHEN task_intelligence.confidence='observed' THEN 'observed' ELSE EXCLUDED.confidence END,
+	 status=CASE WHEN task_intelligence.status IN ('unverified','suspected','pending') THEN EXCLUDED.status ELSE task_intelligence.status END
+	 RETURNING `+intelligenceCols, taskID, node, in.Kind, in.Title, in.Content, in.Evidence, in.Confidence, in.Status, string(components), worker, intelligenceFingerprint(in)))
 	if err != nil {
 		return nil, err
 	}
@@ -224,11 +224,11 @@ func (d *DB) RecordIntelligence(ctx context.Context, taskID, nodeID int64, worke
 	return item, nil
 }
 
-// Direct task inheritance is explicit; shared asset membership alone grants no task provenance.
+// Direct task inheritance is explicit; shared component membership alone grants no task provenance.
 func intelligenceScope() string {
 	return ` FROM task_intelligence i JOIN tasks t ON t.id=i.task_id AND t.deleted_at IS NULL WHERE
- ($1::bigint=0 OR i.task_id=$1 OR EXISTS(SELECT 1 FROM task_relations r WHERE r.task_id=$1 AND r.source_task_id=i.task_id))
- AND ($2::bigint=0 OR i.asset_ids @> jsonb_build_array($2::bigint))`
+	 ($1::bigint=0 OR i.task_id=$1 OR EXISTS(SELECT 1 FROM task_relations r WHERE r.task_id=$1 AND r.source_task_id=i.task_id))
+ AND ($2::bigint=0 OR i.component_ids @> jsonb_build_array($2::bigint))`
 }
 func (d *DB) ListIntelligence(ctx context.Context, f IntelligenceFilter) (*IntelligencePage, error) {
 	if f.Limit <= 0 || f.Limit > 100 {
@@ -241,7 +241,7 @@ func (d *DB) ListIntelligence(ctx context.Context, f IntelligenceFilter) (*Intel
 	page.CredentialAgentEnabled = d.GetBool(SettingCredentialAgent, false)
 	page.CredentialTrafficBinding = page.CredentialAgentEnabled && d.GetBool(SettingCredentialTraffic, false)
 	scope := intelligenceScope()
-	args := []any{f.TaskID, f.AssetID}
+	args := []any{f.TaskID, f.ComponentID}
 	rows, err := d.QueryContext(ctx, `SELECT kind,count(*)`+scope+` GROUP BY kind`, args...)
 	if err != nil {
 		return nil, err
@@ -267,7 +267,7 @@ func (d *DB) ListIntelligence(ctx context.Context, f IntelligenceFilter) (*Intel
 		return nil, err
 	}
 	args = append(args, f.Limit, f.Offset)
-	cols := `i.id,i.task_id,i.node_id,i.kind,i.title,i.content,i.evidence,i.confidence,i.status,i.asset_ids,i.worker,i.created_at,i.updated_at,i.credential_analysis`
+	cols := `i.id,i.task_id,i.node_id,i.kind,i.title,i.content,i.evidence,i.confidence,i.status,i.component_ids,i.worker,i.created_at,i.updated_at,i.credential_analysis`
 	rows, err = d.QueryContext(ctx, `SELECT `+cols+intelligenceSourceSession+where+` ORDER BY i.id DESC LIMIT $6 OFFSET $7`, args...)
 	if err != nil {
 		return nil, err
@@ -284,7 +284,7 @@ func (d *DB) ListIntelligence(ctx context.Context, f IntelligenceFilter) (*Intel
 	return page, rows.Err()
 }
 func (d *DB) GetIntelligence(ctx context.Context, id int64) (*Intelligence, error) {
-	item, err := scanIntelligence(d.QueryRowContext(ctx, `SELECT i.id,i.task_id,i.node_id,i.kind,i.title,i.content,i.evidence,i.confidence,i.status,i.asset_ids,i.worker,i.created_at,i.updated_at,i.credential_analysis`+intelligenceSourceSession+` FROM task_intelligence i JOIN tasks t ON t.id=i.task_id AND t.deleted_at IS NULL WHERE i.id=$1`, id), true)
+	item, err := scanIntelligence(d.QueryRowContext(ctx, `SELECT i.id,i.task_id,i.node_id,i.kind,i.title,i.content,i.evidence,i.confidence,i.status,i.component_ids,i.worker,i.created_at,i.updated_at,i.credential_analysis`+intelligenceSourceSession+` FROM task_intelligence i JOIN tasks t ON t.id=i.task_id AND t.deleted_at IS NULL WHERE i.id=$1`, id), true)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrIntelligenceNotFound
 	}

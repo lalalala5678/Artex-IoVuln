@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/Autumn-27/artex/db"
 	"strings"
 	"testing"
@@ -83,7 +84,7 @@ func TestIntelligenceGateRemovesTokenOverheadAndRejectsLiveWrites(t *testing.T) 
 	}
 }
 func mustJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
-func TestIntelligenceAssetAndFactWriteback(t *testing.T) {
+func TestIntelligenceComponentAndFactWriteback(t *testing.T) {
 	d := testDB(t)
 	defer d.Close()
 	task, err := d.CreateTask("intelligence tool integration", "local fixtures", nil, 0, 0)
@@ -91,9 +92,19 @@ func TestIntelligenceAssetAndFactWriteback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.DeleteTask(task.ID)
+	// 组件按 (firmware_sha256, type, component_name, version) 归并，夹具名带任务号以免与库内数据撞键。
+	_, _, componentIDs, err := d.Components().UpsertComponents([]int64{task.ID}, []db.ComponentInput{
+		{Type: "web", Name: fmt.Sprintf("intelligence-web-%d", task.ID)},
+		{Type: "mqtt", Name: fmt.Sprintf("intelligence-mqtt-%d", task.ID)},
+	})
+	if err != nil || len(componentIDs) != 2 {
+		t.Fatalf("component fixtures: %v %v", componentIDs, err)
+	}
+	// DeleteTask retains global components; drop the fixture rows before the handle closes.
+	defer func() { _, _ = d.Components().DeleteByIDs(componentIDs) }()
 	ts := NewToolSet(d.Exploration(task.ExplorationID), "qa")
 	ts.SetTaskID(task.ID)
-	ts.SetAssetStore(d.Assets(), d.Companies())
+	ts.SetComponentStore(d.Components(), d.Companies())
 	node, err := d.Exploration(task.ExplorationID).AddIntent(map[string]any{"summary": "fixture"}, 5, nil, "qa")
 	if err != nil {
 		t.Fatal(err)
@@ -109,23 +120,31 @@ func TestIntelligenceAssetAndFactWriteback(t *testing.T) {
 		}
 		return item.ID, nil
 	}
-	defer d.Exec(`DELETE FROM assets WHERE domain='intelligence-tool.example' OR root_domain='intelligence-tool.example'`)
-	result := callInsertAssets(t, ts, map[string]any{"assets": []any{map[string]any{"type": "service", "url": "https://intelligence-tool.example", "auth": []any{map[string]any{"username": "qa", "password": "fixture"}}}}})
-	if errs, ok := result["errors"].([]any); ok && len(errs) > 0 {
-		t.Fatal(result)
+	credential := fmt.Sprintf(`{"kind":"credential","title":"fixture credential","content":"{\"username\":\"qa\",\"password\":\"fixture\"}","evidence":"read fixture","confidence":"observed","component_ids":[%d]}`, componentIDs[0])
+	res, err := ts.recordIntelligence().Call(context.Background(), json.RawMessage(credential), nil)
+	if err != nil || res.IsError {
+		t.Fatal("credential intelligence", err, res.Flatten())
 	}
-	raw := json.RawMessage(`{"summary":"found useful fixture","intelligence":[{"kind":"lead","title":"fixture path","content":"/tmp/config","evidence":"read fixture","confidence":"observed"}]}`)
-	res, err := ts.recordFact().Call(context.Background(), raw, nil)
+	// The lead keeps its own component; the sensitive-data entry has none and inherits the fact's.
+	raw := json.RawMessage(fmt.Sprintf(`{"summary":"found useful fixture","component_ids":[%d],"intelligence":[{"kind":"lead","title":"fixture path","content":"/tmp/config","evidence":"read fixture","confidence":"observed","component_ids":[%d]},{"kind":"sensitive_data","title":"fixture dataset","content":"qa@example.invalid","evidence":"/tmp/qa-users.json","confidence":"observed"}]}`, componentIDs[1], componentIDs[0]))
+	res, err = ts.recordFact().Call(context.Background(), raw, nil)
 	if err != nil || res.IsError {
 		t.Fatal("fact intelligence", err, res.Flatten())
 	}
 	page, err := d.ListIntelligence(t.Context(), db.IntelligenceFilter{TaskID: task.ID})
-	if err != nil || page.Total != 2 || page.Counts["credential"] != 1 || page.Counts["lead"] != 1 {
+	if err != nil || page.Total != 3 || page.Counts["credential"] != 1 || page.Counts["lead"] != 1 || page.Counts["sensitive_data"] != 1 {
 		t.Fatalf("writebacks missing: %+v %v", page, err)
 	}
 	for _, item := range page.Items {
 		if item.NodeID == nil {
 			t.Fatal("lost source node")
+		}
+		want := componentIDs[0]
+		if item.Kind == "sensitive_data" {
+			want = componentIDs[1]
+		}
+		if len(item.ComponentIDs) != 1 || item.ComponentIDs[0] != want {
+			t.Fatalf("%s linked to components %v, want %d", item.Kind, item.ComponentIDs, want)
 		}
 	}
 }

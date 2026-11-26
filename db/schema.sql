@@ -1785,7 +1785,7 @@ CREATE TABLE IF NOT EXISTS task_schedule_history (
 );
 CREATE INDEX IF NOT EXISTS idx_schedule_history ON task_schedule_history(schedule_id,id DESC);
 
--- Task intelligence is separate from shared asset authentication and graph compaction.
+-- Task intelligence is separate from the shared component library and graph compaction.
 CREATE TABLE IF NOT EXISTS task_intelligence (
     id BIGSERIAL PRIMARY KEY,
     task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -1796,7 +1796,7 @@ CREATE TABLE IF NOT EXISTS task_intelligence (
     evidence TEXT NOT NULL DEFAULT '',
     confidence TEXT NOT NULL CHECK (confidence IN ('observed','inferred')),
     status TEXT NOT NULL,
-    asset_ids JSONB NOT NULL DEFAULT '[]',
+    component_ids JSONB NOT NULL DEFAULT '[]',
     worker TEXT NOT NULL DEFAULT '',
     fingerprint TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -1804,7 +1804,19 @@ CREATE TABLE IF NOT EXISTS task_intelligence (
     UNIQUE(task_id,kind,fingerprint)
 );
 CREATE INDEX IF NOT EXISTS idx_task_intelligence_task ON task_intelligence(task_id,id DESC);
-CREATE INDEX IF NOT EXISTS idx_task_intelligence_assets ON task_intelligence USING gin(asset_ids);
+-- 老库列名对齐：asset_ids → component_ids（情报关联由资产改挂组件）
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'task_intelligence' AND column_name = 'asset_ids')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'task_intelligence' AND column_name = 'component_ids') THEN
+        ALTER TABLE task_intelligence RENAME COLUMN asset_ids TO component_ids;
+    END IF;
+END $$;
+ALTER TABLE task_intelligence ADD COLUMN IF NOT EXISTS component_ids JSONB NOT NULL DEFAULT '[]';
+DROP INDEX IF EXISTS idx_task_intelligence_assets;
+CREATE INDEX IF NOT EXISTS idx_task_intelligence_components ON task_intelligence USING gin(component_ids);
 
 -- Optional derived credential presentation; raw intelligence remains authoritative.
 ALTER TABLE task_intelligence ADD COLUMN IF NOT EXISTS credential_analysis JSONB;

@@ -214,6 +214,9 @@ func intPtr(v int) *int { return &v }
 var credentialURLs = regexp.MustCompile(`https?://[^\s<>"'，；）)]+`)
 var credentialTrafficIDs = regexp.MustCompile(`\b[0-9]{8,}-[0-9]{3,}\b`)
 
+// credentialHosts collects the hosts of URLs quoted in the credential content and
+// evidence. Components have no host dimension, so linked components do not
+// contribute a host scope.
 func (s *Server) credentialHosts(item *db.Intelligence) map[string]bool {
 	hosts := map[string]bool{}
 	add := func(raw string, children bool) {
@@ -228,22 +231,6 @@ func (s *Server) credentialHosts(item *db.Intelligence) map[string]bool {
 		if err == nil && u.Hostname() != "" {
 			host := strings.ToLower(u.Hostname())
 			hosts[host] = hosts[host] || children
-		}
-	}
-	if assets, err := s.m.Assets().GetByIDs(item.AssetIDs); err == nil {
-		for _, a := range assets {
-			switch a.Type {
-			case "root_domain":
-				add(a.Domain, true)
-			case "service", "endpoint":
-				add(a.URL, false)
-				add(a.Domain, false)
-				add(a.IP, false)
-			case "subdomain":
-				add(a.Domain, false)
-			case "ip":
-				add(a.IP, false)
-			}
 		}
 	}
 	for _, raw := range credentialURLs.FindAllString(item.Content+"\n"+item.Evidence, 16) {
@@ -316,7 +303,7 @@ func (s *Server) matchCredentialTraffic(ctx context.Context, item *db.Intelligen
 	}
 	hosts := s.credentialHosts(item)
 	if len(hosts) == 0 {
-		return bound, "unavailable", "没有可核对的关联资产或 URL，未猜测流量归属"
+		return bound, "unavailable", "没有可核对的 URL，未猜测流量归属"
 	}
 	seen := map[string]bool{}
 	inspected, queries := 0, 0
@@ -397,7 +384,7 @@ func (s *Server) matchCredentialTraffic(ctx context.Context, item *db.Intelligen
 	if len(bound) == 0 {
 		return bound, "none", "未找到包含匹配凭据的已抓取流量；不会据此改变凭据验证状态"
 	}
-	return bound, "ready", "已核对资产域名及凭据原文；保存流量引用与片段，原始流量删除后仍可查看片段"
+	return bound, "ready", "已核对来源 URL 域名及凭据原文；保存流量引用与片段，原始流量删除后仍可查看片段"
 }
 
 func (s *Server) retryCredentials(w http.ResponseWriter, r *http.Request) {
@@ -449,8 +436,8 @@ func (s *Server) credentialTrafficDetail(w http.ResponseWriter, r *http.Request)
 	if f.TaskID > 0 {
 		err = s.m.pg.QueryRowContext(r.Context(), `SELECT $1::bigint=$2::bigint OR EXISTS(SELECT 1 FROM task_relations WHERE task_id=$1 AND source_task_id=$2)`, f.TaskID, item.TaskID).Scan(&allowed)
 	} else {
-		for _, a := range item.AssetIDs {
-			if a == f.AssetID {
+		for _, componentID := range item.ComponentIDs {
+			if componentID == f.ComponentID {
 				allowed = true
 			}
 		}

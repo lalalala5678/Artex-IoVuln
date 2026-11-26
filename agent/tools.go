@@ -1446,8 +1446,8 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 						continue
 					}
 					for _, intel := range it.Intelligence {
-						if len(intel.AssetIDs) == 0 {
-							intel.AssetIDs = pidList(it.AssetIDs)
+						if len(intel.ComponentIDs) == 0 {
+							intel.ComponentIDs = pidList(it.ComponentIDs)
 						}
 						if _, err := t.saveIntelligence(ctx, id, intel); err != nil {
 							errs[strconv.Itoa(i)] = fmt.Sprintf("事实 #%d 已保存，情报未保存：%s", id, err)

@@ -85,7 +85,7 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name: "list_companies", Scope: db.APIScopeRead,
-			Description: "列出企业(id、名称、资产数、范围规则数)。建任务时用 company_ids 关联企业，任务的资产范围跟随企业。",
+			Description: "列出企业(id、名称、组件数、范围规则数)。建任务时用 company_ids 关联企业，任务的范围跟随企业。",
 			Schema:      objSchema(map[string]any{}),
 			Run:         s.mcpListCompanies,
 		},
@@ -378,7 +378,7 @@ func (s *Server) mcpListCompanies(_ context.Context, token *db.APIToken, _ json.
 		if len(token.CompanyIDs) > 0 && !mcpCompanyAllowed(token, c.ID) {
 			continue
 		}
-		out = append(out, map[string]any{"id": c.ID, "name": c.Name, "asset_count": c.AssetCount, "scope_rules": len(c.Scope)})
+		out = append(out, map[string]any{"id": c.ID, "name": c.Name, "component_count": c.ComponentCount, "scope_rules": len(c.Scope)})
 	}
 	return jsonResult(map[string]any{"companies": out})
 }

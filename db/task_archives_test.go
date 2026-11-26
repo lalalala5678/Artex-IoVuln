@@ -166,22 +166,26 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 		_, _ = d.Exec(`DELETE FROM tool_usage WHERE task_id=$1 OR exploration_id=$2`, task.ID, task.ExplorationID)
 		_, _ = d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, task.ID)
 		_ = d.DeleteTask(task.ID)
+		_, _ = d.Exec(`DELETE FROM components WHERE component_name = ANY($1::text[])`, []string{
+			fmt.Sprintf("archive-%d.example", task.ID), fmt.Sprintf("archive-intel-%d", task.ID), fmt.Sprintf("archive-decoy-%d", task.ID),
+		})
 		_, _ = d.Exec(`DELETE FROM llm_profiles WHERE id=$1`, llmProfileID)
 		_, _ = d.Exec(`DELETE FROM companies WHERE id=$1`, companyID)
 	}()
 	if err := d.SetPaused(task.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	assetID, err := d.Assets().UpsertRootDomain(UpsertRootDomainReq{Domain: fmt.Sprintf("archive-%d.example", task.ID), TaskID: task.ID})
-	if err != nil {
-		t.Fatal(err)
+	_, _, componentIDs, err := d.Components().UpsertComponents([]int64{task.ID}, []ComponentInput{{Type: "web", Name: fmt.Sprintf("archive-%d.example", task.ID)}})
+	if err != nil || len(componentIDs) != 1 {
+		t.Fatalf("component fixture: %v %v", componentIDs, err)
 	}
+	componentID := componentIDs[0]
 	store := d.Exploration(task.ExplorationID)
-	nodeID, err := store.AddNode(KindFact, map[string]any{"summary": "archived fact", "asset_ids": []int64{assetID}}, 1, "confirmed", "worker", nil)
+	nodeID, err := store.AddNode(KindFact, map[string]any{"summary": "archived fact", "component_ids": []int64{componentID}}, 1, "confirmed", "worker", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Anchor(nodeID, assetID); err != nil {
+	if err := store.Anchor(nodeID, componentID); err != nil {
 		t.Fatal(err)
 	}
 	profileName := fmt.Sprintf("archive-profile-%d", task.ID)
@@ -203,10 +207,18 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.AddFinding(task.ID, nodeID, vulnclass, "archive finding", SeverityCritical, "summary", "evidence", "worker", []int64{assetID}); err != nil {
+	if _, err := d.AddFinding(task.ID, nodeID, vulnclass, "archive finding", SeverityCritical, "summary", "evidence", "worker", []int64{componentID}); err != nil {
 		t.Fatal(err)
 	}
-	intel, err := d.RecordIntelligence(t.Context(), task.ID, 0, "archive-qa", IntelligenceInput{Kind: "credential", Title: "archive credential", Content: "archive-fixture", Evidence: "local fixture", Confidence: "observed"})
+	// A component that is linked only by intelligence is not attached to the task;
+	// it is still archived with it through the intelligence component ids.
+	intelComponentName := fmt.Sprintf("archive-intel-%d", task.ID)
+	_, _, intelComponentIDs, err := d.Components().UpsertComponents(nil, []ComponentInput{{Type: "mqtt", Name: intelComponentName}})
+	if err != nil || len(intelComponentIDs) != 1 {
+		t.Fatalf("intelligence component fixture: %v %v", intelComponentIDs, err)
+	}
+	intelComponentID := intelComponentIDs[0]
+	intel, err := d.RecordIntelligence(t.Context(), task.ID, 0, "archive-qa", IntelligenceInput{Kind: "credential", Title: "archive credential", Content: "archive-fixture", Evidence: "local fixture", Confidence: "observed", ComponentIDs: []int64{componentID, intelComponentID}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +244,7 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if rawRowCount(snapshot.Tables["llm_records"]) != 0 {
 		t.Fatal("streamed LLM records were also retained in manifest memory")
 	}
-	if snapshot.DataCounts["assets"] != 1 || snapshot.DataCounts["exploration_nodes"] < 2 {
+	if snapshot.DataCounts["components"] != 2 || snapshot.DataCounts["exploration_nodes"] < 2 {
 		t.Fatalf("unexpected snapshot counts: %#v", snapshot.DataCounts)
 	}
 	if err := d.CompleteTaskArchive(archive.ID, snapshot, "/tmp/test-task.tar.zst", "abc", 100, 50); err != nil {
@@ -241,18 +253,19 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if live, err := d.GetTask(task.ID); err != nil || live != nil {
 		t.Fatalf("archived task must be hidden, got %+v, %v", live, err)
 	}
-	var nodes, assets, usage int
+	archivedComponentIDs := []int64{componentID, intelComponentID}
+	var nodes, components, usage int
 	if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1`, task.ExplorationID).Scan(&nodes); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.QueryRow(`SELECT count(*) FROM assets WHERE id=$1`, assetID).Scan(&assets); err != nil {
+	if err := d.QueryRow(`SELECT count(*) FROM components WHERE id = ANY($1::bigint[])`, archivedComponentIDs).Scan(&components); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.QueryRow(`SELECT count(*) FROM llm_usage WHERE task_id=$1`, fmt.Sprint(task.ID)).Scan(&usage); err != nil {
 		t.Fatal(err)
 	}
-	if nodes != 0 || assets != 0 || usage != 0 {
-		t.Fatalf("hot compaction left nodes=%d assets=%d usage=%d", nodes, assets, usage)
+	if nodes != 0 || components != 0 || usage != 0 {
+		t.Fatalf("hot compaction left nodes=%d components=%d usage=%d", nodes, components, usage)
 	}
 	ready, err := d.GetTaskArchive(archive.ID)
 	if err != nil || ready == nil || ready.State != ArchiveReady {
@@ -269,6 +282,11 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if _, err := d.Exec(`DELETE FROM companies WHERE id=$1`, companyID); err != nil {
 		t.Fatal(err)
 	}
+	// Occupy the intelligence-linked component's old id: the restore must give the
+	// component a new id and remap the intelligence's component reference to it.
+	if _, err := d.Exec(`INSERT INTO components(id,type,component_name) VALUES($1,'other',$2)`, intelComponentID, fmt.Sprintf("archive-decoy-%d", task.ID)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.QueueTaskArchiveRestore(archive.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -283,17 +301,31 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 		t.Fatal(err)
 	}
 	restoredIntel, err := d.GetIntelligence(t.Context(), intel.ID)
-	if err != nil || restoredIntel.Content != "archive-fixture" || restoredIntel.Credentials == nil || len(restoredIntel.Credentials.Accounts) != 1 || len(restoredIntel.Credentials.Traffic) != 1 {
+	if err != nil || restoredIntel.Content != "archive-fixture" || restoredIntel.Credentials == nil || len(restoredIntel.Credentials.Accounts) != 1 || len(restoredIntel.Credentials.Traffic) != 1 || len(restoredIntel.ComponentIDs) != 2 || restoredIntel.ComponentIDs[0] != componentID || restoredIntel.ComponentIDs[1] == intelComponentID {
 		t.Fatalf("intelligence lost after archive: %+v %v", restoredIntel, err)
 	}
-	warningFound := false
+	remappedComponentID := restoredIntel.ComponentIDs[1]
+	var remapped int
+	if err := d.QueryRow(`SELECT count(*) FROM components WHERE id=$1 AND component_name=$2 AND $3=ANY(task_ids)`, remappedComponentID, intelComponentName, task.ID).Scan(&remapped); err != nil || remapped != 1 {
+		t.Fatalf("intelligence-linked component not restored under its new id: %d %v", remapped, err)
+	}
+	// The dedup fingerprint follows the remapped component ids: recording the same
+	// intelligence again must hit the restored row instead of duplicating it.
+	again, err := d.RecordIntelligence(t.Context(), task.ID, 0, "archive-qa", IntelligenceInput{Kind: "credential", Title: "archive credential", Content: "archive-fixture", Evidence: "local fixture", Confidence: "observed", ComponentIDs: []int64{componentID, remappedComponentID}})
+	if err != nil || again.ID != intel.ID {
+		t.Fatalf("restored intelligence does not dedupe: %+v %v", again, err)
+	}
+	warningFound, idWarningFound := false, false
 	for _, warning := range warnings {
 		if strings.Contains(warning, fmt.Sprintf("任务企业 %d 已删除", companyID)) {
 			warningFound = true
 		}
+		if warning == fmt.Sprintf("组件 ID %d 已被占用，恢复为 %d", intelComponentID, remappedComponentID) {
+			idWarningFound = true
+		}
 	}
-	if !warningFound {
-		t.Fatalf("missing deleted company warning: %v", warnings)
+	if !warningFound || !idWarningFound {
+		t.Fatalf("missing restore warnings: %v", warnings)
 	}
 	live, err := d.GetTask(task.ID)
 	if err != nil || live == nil {
@@ -305,14 +337,14 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1`, task.ExplorationID).Scan(&nodes); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.QueryRow(`SELECT count(*) FROM assets WHERE id=$1 AND $2=ANY(task_ids)`, assetID, task.ID).Scan(&assets); err != nil {
+	if err := d.QueryRow(`SELECT count(*) FROM components WHERE id=$1 AND $2=ANY(task_ids)`, componentID, task.ID).Scan(&components); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.QueryRow(`SELECT count(*) FROM llm_usage WHERE task_id=$1`, fmt.Sprint(task.ID)).Scan(&usage); err != nil {
 		t.Fatal(err)
 	}
-	if nodes < 2 || assets != 1 || usage != 1 {
-		t.Fatalf("restore incomplete nodes=%d assets=%d usage=%d", nodes, assets, usage)
+	if nodes < 2 || components != 1 || usage != 1 {
+		t.Fatalf("restore incomplete nodes=%d components=%d usage=%d", nodes, components, usage)
 	}
 	var restoredRawRequest, restoredRawResponse string
 	if err := d.QueryRow(`SELECT COALESCE(raw_request,''),COALESCE(raw_response,'') FROM llm_records WHERE task_id=$1`, fmt.Sprint(task.ID)).

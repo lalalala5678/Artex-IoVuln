@@ -63,12 +63,16 @@ func TestCredentialProcessingFlowBindingAndScopes(t *testing.T) {
 	if s.settingsPayload()[db.SettingCredentialTraffic] != false {
 		t.Fatal("binding default must be off")
 	}
-	assetID, err := s.m.Assets().UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "http://evidence.local", TaskID: taskID})
-	if err != nil {
-		t.Fatal(err)
+	// The fixture component is linked to the credential. It has no host dimension, so
+	// traffic binding relies on the URL quoted in the evidence below.
+	_, _, componentIDs, err := s.m.pg.Components().UpsertComponents([]int64{taskID}, []db.ComponentInput{{Type: "web", Name: fmt.Sprintf("credential-fixture-%d", taskID)}})
+	if err != nil || len(componentIDs) != 1 {
+		t.Fatalf("component fixture: %v %v", componentIDs, err)
 	}
-	defer s.m.pg.Exec(`DELETE FROM assets WHERE id=$1`, assetID)
-	in := db.IntelligenceInput{Kind: "credential", Title: "structured fixture", Content: `{"username":"qa-user","password":"qa-pass-321"}`, Evidence: "http://evidence.local local fixture", Confidence: "observed", AssetIDs: []int64{assetID}}
+	componentID := componentIDs[0]
+	// The fixture's task cleanup retains global components; remove this one explicitly.
+	t.Cleanup(func() { _, _ = s.m.pg.Components().DeleteByIDs([]int64{componentID}) })
+	in := db.IntelligenceInput{Kind: "credential", Title: "structured fixture", Content: `{"username":"qa-user","password":"qa-pass-321"}`, Evidence: "http://evidence.local local fixture", Confidence: "observed", ComponentIDs: []int64{componentID}}
 	item, err := s.m.pg.RecordIntelligence(t.Context(), taskID, 0, "fixture", in)
 	if err != nil {
 		t.Fatal(err)
@@ -133,8 +137,8 @@ func TestCredentialProcessingFlowBindingAndScopes(t *testing.T) {
 	if r = request("POST", fmt.Sprintf("/api/tasks/%d/intelligence/%d/credentials/retry", other.ID, item.ID), ""); r.Code != 404 {
 		t.Fatal("inherited write accepted", r.Code)
 	}
-	if r = request("GET", fmt.Sprintf("/api/assets/%d/intelligence/%d/traffic/credential-proof", assetID, item.ID), ""); r.Code != 200 {
-		t.Fatal("asset read failed", r.Code, r.Body)
+	if r = request("GET", fmt.Sprintf("/api/components/%d/intelligence/%d/traffic/credential-proof", componentID, item.ID), ""); r.Code != 200 {
+		t.Fatal("component read failed", r.Code, r.Body)
 	}
 	_, _ = s.m.traffic.DB().Exec(`DELETE FROM exchange_bodies WHERE id='credential-proof'`)
 	_, _ = s.m.traffic.DB().Exec(`DELETE FROM exchanges WHERE id='credential-proof'`)

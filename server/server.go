@@ -1042,16 +1042,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/tasks/{id}/intelligence/{intelID}", s.updateIntelligence)
 	mux.HandleFunc("POST /api/tasks/{id}/intelligence/{intelID}/credentials/retry", s.retryCredentials)
 	mux.HandleFunc("GET /api/tasks/{id}/intelligence/{intelID}/traffic/{trafficID}", s.credentialTrafficDetail)
-	mux.HandleFunc("GET /api/assets/{id}/intelligence/{intelID}/traffic/{trafficID}", func(w http.ResponseWriter, r *http.Request) {
-		r.SetPathValue("scope", "assets")
+	mux.HandleFunc("GET /api/components/{id}/intelligence/{intelID}/traffic/{trafficID}", func(w http.ResponseWriter, r *http.Request) {
+		r.SetPathValue("scope", "components")
 		s.credentialTrafficDetail(w, r)
 	})
-	mux.HandleFunc("GET /api/assets/{id}/intelligence", func(w http.ResponseWriter, r *http.Request) {
-		r.SetPathValue("scope", "assets")
+	mux.HandleFunc("GET /api/components/{id}/intelligence", func(w http.ResponseWriter, r *http.Request) {
+		r.SetPathValue("scope", "components")
 		s.listIntelligence(w, r)
 	})
-	mux.HandleFunc("GET /api/assets/{id}/intelligence/{intelID}", func(w http.ResponseWriter, r *http.Request) {
-		r.SetPathValue("scope", "assets")
+	mux.HandleFunc("GET /api/components/{id}/intelligence/{intelID}", func(w http.ResponseWriter, r *http.Request) {
+		r.SetPathValue("scope", "components")
 		s.getIntelligence(w, r)
 	})
 	mux.HandleFunc("GET /api/settings", s.getSettings)

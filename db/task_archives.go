@@ -535,7 +535,7 @@ UNION SELECT value::bigint FROM findings finding
         CASE WHEN jsonb_typeof(finding.component_ids)='array' THEN finding.component_ids ELSE '[]'::jsonb END
       ) value WHERE finding.task_id=$1 AND value ~ '^[0-9]+$'
 UNION SELECT value::bigint FROM task_intelligence intelligence
-      CROSS JOIN LATERAL jsonb_array_elements_text(intelligence.asset_ids) value
+      CROSS JOIN LATERAL jsonb_array_elements_text(intelligence.component_ids) value
       WHERE intelligence.task_id=$1 AND value ~ '^[0-9]+$'`
 }
 

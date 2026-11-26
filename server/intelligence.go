@@ -25,8 +25,8 @@ func (s *Server) intelligenceFilter(w http.ResponseWriter, r *http.Request) (db.
 		writeErr(w, 400, "无效 ID")
 		return f, false
 	}
-	if r.PathValue("scope") == "assets" {
-		f.AssetID = id
+	if r.PathValue("scope") == "components" {
+		f.ComponentID = id
 	} else {
 		f.TaskID = id
 	}
@@ -35,14 +35,14 @@ func (s *Server) intelligenceFilter(w http.ResponseWriter, r *http.Request) (db.
 	if f.TaskID > 0 {
 		err = s.m.pg.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL)`, id).Scan(&exists)
 	} else {
-		err = s.m.pg.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM assets WHERE id=$1)`, id).Scan(&exists)
+		err = s.m.pg.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM components WHERE id=$1)`, id).Scan(&exists)
 	}
 	if err != nil {
 		intelligenceError(w, err)
 		return f, false
 	}
 	if !exists {
-		writeErr(w, 404, "任务或资产不存在")
+		writeErr(w, 404, "任务或组件不存在")
 		return f, false
 	}
 	q := r.URL.Query()
@@ -89,8 +89,8 @@ func (s *Server) getIntelligence(w http.ResponseWriter, r *http.Request) {
 	if f.TaskID > 0 {
 		err = s.m.pg.QueryRowContext(r.Context(), `SELECT $1::bigint=$2::bigint OR EXISTS(SELECT 1 FROM task_relations WHERE task_id=$1 AND source_task_id=$2)`, f.TaskID, item.TaskID).Scan(&allowed)
 	} else {
-		for _, assetID := range item.AssetIDs {
-			if assetID == f.AssetID {
+		for _, componentID := range item.ComponentIDs {
+			if componentID == f.ComponentID {
 				allowed = true
 			}
 		}
