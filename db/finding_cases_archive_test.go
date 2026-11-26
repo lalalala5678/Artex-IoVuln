@@ -13,6 +13,13 @@ import (
 // pending merge suggestion on two others, and a pair a person kept apart.
 func findingCaseArchiveFixture(t *testing.T, d *DB) (task *Task, findings []int64, caseID, suggestionID int64) {
 	t.Helper()
+	// The archive streams these two tables; a fresh schema does not create them by itself.
+	if err := d.EnsureLLMRecordsTable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.EnsureLLMUsageTable(); err != nil {
+		t.Fatal(err)
+	}
 	task, err := d.CreateTaskWithOptions("finding case archive", "cases survive an archive", TaskCreateOptions{Name: "case task"})
 	if err != nil {
 		t.Fatal(err)
