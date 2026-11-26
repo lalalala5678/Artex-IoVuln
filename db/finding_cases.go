@@ -195,8 +195,12 @@ func lockCaseTask(tx *sql.Tx, taskID int64) error {
 	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock($1)`, int64(5100000000000000)+taskID); err != nil {
 		return err
 	}
-	var id int64
-	return tx.QueryRow(`SELECT id FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&id)
+	// 与漏洞流量证据同一口径（LockTaskEvidenceTx）：任务排了归档之后，快照不能再长出新内容，
+	// 否则归档与恢复之间的改动会随压缩一起丢掉。
+	if err := LockTaskEvidenceTx(tx, taskID); err != nil {
+		return err
+	}
+	return nil
 }
 func (d *DB) MergeFindingCase(ctx context.Context, taskID int64, ids []int64, title, reason, actor string) (int64, error) {
 	return d.mergeFindingCase(ctx, taskID, ids, title, reason, actor, 0, nil)

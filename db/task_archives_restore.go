@@ -86,7 +86,11 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	}
 	// The task's finding cases are in the package. Leaving them here would keep an empty,
 	// retired case for every folder of the task, with the archive's own deletions in its history.
-	if err := deleteFindingCasesTx(tx, taskID); err != nil {
+	packaged, err := archivedCaseIDs(snapshot)
+	if err != nil {
+		return err
+	}
+	if err := deleteFindingCasesTx(tx, taskID, packaged); err != nil {
 		return err
 	}
 	for _, statement := range []struct {

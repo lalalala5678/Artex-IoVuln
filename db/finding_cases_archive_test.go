@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -183,6 +184,16 @@ func TestTaskArchiveCarriesFindingCases(t *testing.T) {
 	if got := findingCaseRows(t, d, task.ID); !got.equal(findingCaseStructure{}) {
 		t.Fatalf("left in the hot store after the archive: %+v", got)
 	}
+	// A retired shell of the case left in the hot store by an older release, with an event of
+	// its own: the package's rows replace it instead of colliding with it.
+	for _, q := range []string{
+		fmt.Sprintf(`INSERT INTO finding_cases(id,task_id,origin_task_id,title,reason,version,active) VALUES(%d,%d,%d,'空壳','left behind',9,false)`, caseID, task.ID, task.ID),
+		fmt.Sprintf(`INSERT INTO finding_case_events(case_id,action,actor,reason,finding_ids) VALUES(%d,'member_deleted','system','left behind','[0]'::jsonb)`, caseID),
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	if _, err := d.QueueTaskArchiveRestore(archive.ID); err != nil {
 		t.Fatal(err)
@@ -259,8 +270,8 @@ func TestTaskArchiveRestoreRebuildsCasesFromParentArchive(t *testing.T) {
 		query string
 		args  []any
 	}{
-		{`INSERT INTO finding_cases(id,task_id,origin_task_id,title,reason,report,version,active)
-		  VALUES($1,$2,$2,'同一根因','证据指向同一个处理器','# 统一报告',5,false)`, []any{caseID, task.ID}},
+		{`INSERT INTO finding_cases(id,task_id,origin_task_id,title,reason,report,version,report_version,active)
+		  VALUES($1,$2,$2,'同一根因','证据指向同一个处理器','# 统一报告',4,2,false)`, []any{caseID, task.ID}},
 		{`INSERT INTO finding_case_events(case_id,action,actor,reason,finding_ids)
 		  VALUES($1,'create','qa','人工归并',jsonb_build_array($2::bigint,$3::bigint))`, []any{caseID, findings[0], findings[1]}},
 		{`INSERT INTO finding_case_events(case_id,action,actor,reason,finding_ids,created_at)
@@ -284,8 +295,12 @@ func TestTaskArchiveRestoreRebuildsCasesFromParentArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(warnings) != 0 {
-		t.Fatalf("a membership the archive recorded completely is rebuilt without a warning: %v", warnings)
+	assertLines(t, "warnings", warnings, []string{"归档由 RuoJi6/ARTEX 写出，其中不含漏洞案例的归并建议和人工否决记录，这两类记录无法随归档恢复"})
+	// The trigger had bumped the version once per archived member (2 → 4): it is back at 2, so
+	// the unified report written for version 2 is not shown as outdated.
+	var version string
+	if err := d.QueryRow(`SELECT version::text||'/'||report_version::text FROM finding_cases WHERE id=$1`, caseID).Scan(&version); err != nil || version != "2/2" {
+		t.Fatalf("case version after the rebuild = %q, %v; want 2/2", version, err)
 	}
 	want := findingCaseStructure{
 		cases:   []string{fmt.Sprintf("%d|同一根因|# 统一报告|true", caseID)},
@@ -438,5 +453,60 @@ func TestTaskArchiveCarriesFindingRetests(t *testing.T) {
 	})
 	if err := d.CompleteTaskArchiveRestore(archive.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// 排了归档之后，任务的漏洞案例和复测不能再写入：快照已经取过，这之后的改动会随压缩一起丢掉
+// （与漏洞流量证据同一口径）。
+func TestFindingCaseAndRetestWritesRefusedWhileArchiving(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	if err := d.EnsureLLMRecordsTable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.EnsureLLMUsageTable(); err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.CreateTaskWithOptions("archive window", "writes refused once queued", TaskCreateOptions{Name: "archive window"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, task.ID)
+		_ = d.DeleteTask(task.ID)
+	})
+	nodeID, err := d.Exploration(task.ExplorationID).AddNode(KindFact, map[string]any{"summary": "window"}, 1, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var findings []int64
+	for i := range 3 {
+		id, err := d.AddFinding(task.ID, nodeID, "archive-window", fmt.Sprintf("window %d", i), SeverityHigh, "s", "e", "worker", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		findings = append(findings, id)
+	}
+	if err := d.SetPaused(task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.MergeFindingCase(t.Context(), task.ID, findings[:2], "窗口", "同一根因", "qa"); err != nil {
+		t.Fatalf("before the archive is queued a merge must work: %v", err)
+	}
+	if _, err := d.QueueTaskArchive(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.MergeFindingCase(t.Context(), task.ID, []int64{findings[0], findings[2]}, "窗口", "同一根因", "qa"); !errors.Is(err, ErrTaskArchiveState) {
+		t.Fatalf("merge after the archive was queued: %v, want ErrTaskArchiveState", err)
+	}
+	if _, _, _, err := d.CreateFindingRetest(t.Context(), findings[1], ""); !errors.Is(err, ErrTaskArchiveState) {
+		t.Fatalf("retest after the archive was queued: %v, want ErrTaskArchiveState", err)
+	}
+	var cases, retests int
+	if err := d.QueryRow(`SELECT (SELECT count(*) FROM finding_cases WHERE origin_task_id=$1), (SELECT count(*) FROM finding_retests r JOIN findings f ON f.id=r.finding_id WHERE f.task_id=$1)`, task.ID).Scan(&cases, &retests); err != nil || cases != 1 || retests != 0 {
+		t.Fatalf("nothing may be written: cases=%d retests=%d %v", cases, retests, err)
 	}
 }
