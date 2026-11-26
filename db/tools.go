@@ -3,7 +3,7 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
-	"fmt"
+	"slices"
 )
 
 // Tool is one row of the built-in tool catalog. key + handler live in code; this
@@ -55,93 +55,41 @@ func (d *DB) AddAgentToToolBinding(agentKey string, keys []string) error {
 	return nil
 }
 
-// ToolState is what the merge upgrade compares for one system tool row: the fingerprint of
-// its description and schema and its agent binding. The fingerprint is computed by PostgreSQL,
-// sha256(description || U+001F || schema::text), so it can be taken from a database a parent
-// release created with the same expression.
-type ToolState struct {
-	Key    string
-	Digest string
-	Agents []string
-}
-
-// SystemToolStates returns the state of the system tools among keys, by key.
-func (d *DB) SystemToolStates(keys []string) ([]ToolState, error) {
-	if len(keys) == 0 {
-		return nil, nil
+// AddDefaultToolBindings gives a system tool every agent key of its code-defined
+// default list that it lacks, appended, and never removes one; added reports whether
+// the row changed. When the result is exactly the default set — the row is an
+// untouched default an earlier release seeded — it is stored in the default order
+// instead, so the row equals a freshly seeded one. A row that lists keys of its own
+// keeps its order. No-op for custom tools, unknown keys, empty default lists and
+// rows that already have every default key.
+func (d *DB) AddDefaultToolBindings(key string, defaults []string) (added bool, err error) {
+	if len(defaults) == 0 {
+		return false, nil
 	}
-	rows, err := d.Query(`
-SELECT key, encode(sha256(convert_to(description || chr(31) || schema::text, 'UTF8')), 'hex'),
-       coalesce(agents::text, '[]')
-FROM tools WHERE system AND key = ANY($1::text[])
-ORDER BY key`, keys)
-	if err != nil {
-		return nil, err
+	t, err := d.GetTool(key)
+	if err != nil || t == nil || !t.System {
+		return false, err
 	}
-	defer rows.Close()
-	out := []ToolState{}
-	for rows.Next() {
-		var st ToolState
-		var agents string
-		if err := rows.Scan(&st.Key, &st.Digest, &agents); err != nil {
-			return nil, err
+	agents := make([]string, 0, len(t.Agents)+len(defaults))
+	agents = append(agents, t.Agents...)
+	for _, a := range defaults {
+		if !slices.Contains(agents, a) {
+			agents = append(agents, a)
+			added = true
 		}
-		if err := json.Unmarshal([]byte(agents), &st.Agents); err != nil {
-			return nil, fmt.Errorf("tool %s agents: %w", st.Key, err)
-		}
-		out = append(out, st)
 	}
-	return out, rows.Err()
-}
-
-// ToolText is a tool's model-facing text as the code defines it; ToolState.Digest of a stored
-// row is computed from exactly these parts. A missing schema counts as the empty object, the way
-// SeedTool stores it.
-type ToolText struct {
-	Key         string          `json:"key"`
-	Description string          `json:"description"`
-	Schema      json.RawMessage `json:"schema"`
-}
-
-// ToolTextDigests returns, by key, the fingerprint ToolState.Digest holds for a row that stores
-// the given texts. PostgreSQL normalizes the schema as jsonb for both, so the values compare
-// directly with SystemToolStates: a migration can tell a row that already carries a code default
-// from one an administrator changed.
-func (d *DB) ToolTextDigests(texts []ToolText) (map[string]string, error) {
-	out := make(map[string]string, len(texts))
-	if len(texts) == 0 {
-		return out, nil
+	if !added {
+		return false, nil
 	}
-	raw, err := json.Marshal(texts)
-	if err != nil {
-		return nil, err
+	if len(agents) == len(defaults) {
+		agents = defaults
 	}
-	rows, err := d.Query(`
-SELECT x.key, encode(sha256(convert_to(x.description || chr(31) || coalesce(x.schema, '{}'::jsonb)::text, 'UTF8')), 'hex')
-FROM jsonb_to_recordset($1::jsonb) AS x(key text, description text, schema jsonb)`, string(raw))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key, digest string
-		if err := rows.Scan(&key, &digest); err != nil {
-			return nil, err
-		}
-		out[key] = digest
-	}
-	return out, rows.Err()
-}
-
-// SetSystemToolAgents replaces the agent binding of a system tool. Custom tools and unknown
-// keys are left alone.
-func (d *DB) SetSystemToolAgents(key string, agents []string) error {
 	raw, err := json.Marshal(agents)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = d.Exec(`UPDATE tools SET agents=$2::jsonb WHERE key=$1 AND system`, key, string(raw))
-	return err
+	_, err = d.Exec(`UPDATE tools SET agents=$2 WHERE key=$1 AND system`, key, raw)
+	return err == nil, err
 }
 
 // RemoveAgentFromToolBindings strips an agent key from every tool's `agents`

@@ -8,7 +8,7 @@
 
 本版本是 **Artex-IoVuln** 的第一个版本：把 [RuoJi6/ARTEX](https://github.com/RuoJi6/ARTEX) v0.3.31（自主渗透测试主线）合并进 ARTEX-IOT（固件审计分支），版本号沿用 ARTEX-IOT 的编号。合并以 ARTEX-IOT 的固件审计与组件模型为底，带入 RuoJi6 的编排与平台能力；相对两个上游的取舍见 README「本次合并的取舍」。
 
-> 升级注意：内置更新源仍指向 ARTEX-IOT 的仓库，一键更新会把程序覆盖成 ARTEX-IOT 的发行版，更新源确定前请用源码编译升级。拿本版本去连 RuoJi6/ARTEX 或 ARTEX-IOT 的旧库时，首次启动会自动迁移：RuoJi6 库的 `assets` 表原地改名为 `components`，删除网络资产专用列并清掉没有组件语义的行（指向这些行的锚点与任务关联随之级联删除），资产合集与资产拦截规则表被删除；两个上游的内置 Agent 提示词一律对齐到本版本默认值（旧版本保留在版本历史里），内置工具的说明、参数与默认绑定只对仍是上游出厂默认值的行对齐，升级前改过的保持不变并在启动日志里列出；内置的 `auditor`（ARTEX-IOT）与 `asset_mapper`（RuoJi6）被移除。迁移会删除数据且不可回退，动手前务必备份，细节见 README「从 RuoJi6/ARTEX 或 ARTEX-IOT 升级到本版本」。
+> 升级注意：内置更新源仍指向 ARTEX-IOT 的仓库，一键更新会把程序覆盖成 ARTEX-IOT 的发行版，更新源确定前请用源码编译升级。拿本版本去连 RuoJi6/ARTEX 或 ARTEX-IOT 的旧库时，首次启动会自动迁移：RuoJi6 库的 `assets` 表原地改名为 `components`，删除网络资产专用列并清掉没有组件语义的行（指向这些行的锚点与任务关联随之级联删除），资产合集与资产拦截规则表被删除；两个上游的内置 Agent 提示词对齐到本版本默认值（旧版本保留在版本历史里），内置工具的说明与参数对齐到本版本默认值，默认绑定补齐缺少的默认 Agent（升级前对内置工具说明或参数的修改会被覆盖）；内置的 `auditor`（ARTEX-IOT）与 `asset_mapper`（RuoJi6）被移除。迁移会删除数据且不可回退，动手前务必备份，细节见 README「从 RuoJi6/ARTEX 或 ARTEX-IOT 升级到本版本」。
 
 ### 新增的功能
 
@@ -46,7 +46,7 @@
 - **发布流水线**：采用 RuoJi6 的 Release 工作流——五平台构建并附 ZIP 与 `SHA256SUMS`、原生 amd64 / arm64 镜像构建与启动冒烟测试、Docker Hub 推送、GitHub Release；去掉其中的演示站部署。
 - **产品名与版本**：名称定为 Artex-IoVuln，版本号从 0.3.17 起；二进制名 `artex` 与 Go module 路径不变。
 - **DeepSeek 网络搜索改走 DeepSeek 独立的 Search / Fetch API**（RuoJi6 上游在 v0.3.10 之后的改动，上游变更日志未单列；下方 0.3.10 的条目描述的是最初的实现）：使用单独的 DeepSeek Search API Key（`deepseek_search_api_key`），不再复用当前 LLM 配置，也不占用一次模型调用；提供 `deepseek_search`（返回标题、链接与摘要）和 `deepseek_fetch` 两个工具，请求可走搜索出口代理。ARTEX-IOT 原有的实现是经模型接口内置工具搜索，升级后需要在设置页单独填写 Search API Key，否则 DeepSeek 来源不提供搜索工具。
-- **老库升级时对内置工具的规则**：提示词一律对齐；工具的说明、参数和默认绑定只对“仍是上游出厂默认值”的行对齐，管理员改过的行保持不变并在启动日志里列出。出厂默认值取自两个上游各自最新版本首次建库的结果（`server/legacy_tool_defaults.go`）。ARTEX-IOT 原有的归并工具刷新步骤同样遵守这条规则，上游测试 `TestFindingCaseToolMigrationPreservesBindings` 的断言相应调整。
+- **老库升级时对内置工具的规则**：提示词对齐到本版本默认值（旧版本留在历史里）；内置工具的说明与参数覆盖为本版本默认值，默认绑定只补齐缺少的默认 Agent、不删已有绑定。升级前改过的内置工具说明会被覆盖，需要保留的请先记录。
 
 ### 删除的功能
 

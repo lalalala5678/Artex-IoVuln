@@ -874,6 +874,20 @@ func (s *Server) pgResetTool(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
+	// 漏洞复测工具（复测会话专用的读写工具与录屏/终端工具）同样是内置工具，只绑给 retester。
+	retestAgents, _ := json.Marshal([]string{db.FindingRetestAgentKey})
+	for _, t := range s.findingRetestTools() {
+		if t.Name() != key {
+			continue
+		}
+		schema, _ := json.Marshal(t.InputSchema())
+		if err := pg.UpsertToolForce(t.Name(), t.Description(), schema, retestAgents); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
 	writeErr(w, 404, "非内置工具或不存在: "+key)
 }
 
