@@ -397,11 +397,13 @@ func (s *Server) seedFindingCaseTools() {
 	}
 	names := []string{}
 	previous, _, _ := s.m.pg.GetSetting("finding_case_tools_v1")
-	// v3 refreshes descriptions and schemas without repeating the v2 binding migration.
+	// v3 refreshes descriptions and schemas without repeating the v2 binding migration. An
+	// existing row is realigned only while it still is a parent release's default: a row an
+	// administrator changed is kept, like in every other tool step of this release.
 	previousReview, _, _ := s.m.pg.GetSetting("finding_case_tools_v2_review")
 	for _, t := range s.findingCaseTools() {
 		schema, _ := json.Marshal(t.InputSchema())
-		if err := s.m.pg.RefreshToolDefaults(t.Name(), t.Description(), schema); err != nil {
+		if err := s.realignToolText(t.Name(), t.Description(), schema); err != nil {
 			log.Printf("[finding-cases] refresh %s schema failed: %v", t.Name(), err)
 		}
 		if previousReview == "true" {

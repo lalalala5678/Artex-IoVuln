@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -372,77 +373,100 @@ func TestOpenHandsAssetMapperBindingsToComponentMapper(t *testing.T) {
 	}
 }
 
-// TestAddDefaultToolBindings covers the merged backfill's row-level rule: default keys are
-// only ever added, a row that becomes exactly the default set is stored in the default
-// order (so an earlier release's default row equals a freshly seeded one), a user's extra
-// keys stay, and nothing else about the row changes.
-func TestAddDefaultToolBindings(t *testing.T) {
+// TestSystemToolStatesAndSetSystemToolAgents covers the two row-level operations the merge
+// upgrade rests on: the fingerprint of a system tool row — the expression the fingerprints of
+// the parent releases were taken with — together with its binding, and replacing the binding of
+// a system tool while custom tools and unknown keys stay untouched.
+func TestSystemToolStatesAndSetSystemToolAgents(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	const (
-		oldDefault = "merged_default_bindings_old_default" // an earlier release's default: one key missing
-		extra      = "merged_default_bindings_extra"       // a user's agent added on top of a default
-		custom     = "merged_default_bindings_custom"      // a user's own tool
+		key    = "merged_tool_state_system"
+		custom = "merged_tool_state_custom"
 	)
-	defaults := []string{"mainagent", "planner", "worker", "auto", "component_mapper", "pentest"}
 	t.Cleanup(func() {
-		_, _ = d.Exec(`DELETE FROM tools WHERE key = ANY($1::text[])`, []string{oldDefault, extra, custom})
+		_, _ = d.Exec(`DELETE FROM tools WHERE key = ANY($1::text[])`, []string{key, custom})
 	})
-	for key, agents := range map[string]string{
-		oldDefault: `["mainagent", "planner", "worker", "auto", "pentest"]`,
-		extra:      `["mainagent", "my_agent", "auto"]`,
-	} {
-		if _, err := d.Exec(`INSERT INTO tools(key,system,description,schema,agents,enabled) VALUES($1,true,'用户描述','{"type":"object"}',$2::jsonb,false)`, key, agents); err != nil {
-			t.Fatalf("seed %s: %v", key, err)
-		}
+	if _, err := d.Exec(`INSERT INTO tools(key,system,description,schema,agents,enabled) VALUES($1,true,'出厂描述','{"type":"object","properties":{"q":{"type":"string"}}}','["mainagent","planner"]'::jsonb,false)`, key); err != nil {
+		t.Fatal(err)
 	}
 	if err := d.CreateCustomTool(&Tool{Key: custom, Kind: "command", Exec: json.RawMessage(`{"command":"echo"}`), Agents: []string{"my_agent"}}); err != nil {
-		t.Fatalf("seed custom tool: %v", err)
+		t.Fatal(err)
 	}
 
-	// An earlier release's default row: the missing key is added and the row is stored in the
-	// code's order; description, schema and the enabled flag are not this function's business.
-	added, err := d.AddDefaultToolBindings(oldDefault, defaults)
-	if err != nil || !added {
-		t.Fatalf("old default row: added=%v err=%v", added, err)
+	fingerprint := func() string {
+		t.Helper()
+		var want string
+		if err := d.QueryRow(`SELECT encode(sha256(convert_to(description || chr(31) || schema::text, 'UTF8')), 'hex') FROM tools WHERE key=$1`, key).Scan(&want); err != nil {
+			t.Fatal(err)
+		}
+		return want
 	}
-	row, _ := d.GetTool(oldDefault)
-	if got, _ := json.Marshal(row.Agents); string(got) != `["mainagent","planner","worker","auto","component_mapper","pentest"]` ||
-		row.Description != "用户描述" || string(row.Schema) != `{"type": "object"}` || row.Enabled {
-		t.Fatalf("old default row after the backfill: %+v", row)
+	states, err := d.SystemToolStates([]string{key, "merged_tool_state_unknown"})
+	if err != nil || len(states) != 1 {
+		t.Fatalf("states = %+v, %v", states, err)
 	}
-
-	// A customized row keeps the user's key; the missing defaults are appended.
-	added, err = d.AddDefaultToolBindings(extra, defaults)
-	if err != nil || !added {
-		t.Fatalf("customized row: added=%v err=%v", added, err)
+	st := states[0]
+	if st.Key != key || st.Digest != fingerprint() || !reflect.DeepEqual(st.Agents, []string{"mainagent", "planner"}) {
+		t.Fatalf("state = %+v, want the row's fingerprint %s", st, fingerprint())
 	}
-	row, _ = d.GetTool(extra)
-	if got, _ := json.Marshal(row.Agents); string(got) != `["mainagent","my_agent","auto","planner","worker","component_mapper","pentest"]` {
-		t.Fatalf("customized row lost its own key or its order: %s", got)
-	}
-
-	// Rows that already have every default key, custom tools, unknown keys and empty default
-	// lists are left alone.
-	for _, tc := range []struct {
-		key      string
-		defaults []string
-	}{
-		{oldDefault, defaults},
-		{extra, defaults},
-		{custom, []string{"my_agent", "auto"}},
-		{"merged_default_bindings_unknown", defaults},
-		{extra, nil},
+	// The fingerprint follows the description and the schema as PostgreSQL prints it.
+	for _, change := range []string{
+		`UPDATE tools SET description='管理员改过的描述' WHERE key='` + key + `'`,
+		`UPDATE tools SET schema='{"type":"object","properties":{"q":{"type":"string"},"more":{"type":"integer"}}}'::jsonb WHERE key='` + key + `'`,
 	} {
-		if added, err := d.AddDefaultToolBindings(tc.key, tc.defaults); err != nil || added {
-			t.Errorf("%s: added=%v err=%v, want a no-op", tc.key, added, err)
+		before := fingerprint()
+		if _, err := d.Exec(change); err != nil {
+			t.Fatal(err)
+		}
+		if after := fingerprint(); after == before {
+			t.Fatalf("the fingerprint did not change after %s", change)
 		}
 	}
-	if row, _ := d.GetTool(custom); row.System || len(row.Agents) != 1 || row.Agents[0] != "my_agent" || string(row.Exec) != `{"command": "echo"}` {
+
+	// The binding of a system tool is replaced; description, schema and the switch are not.
+	if err := d.SetSystemToolAgents(key, []string{"planner", "auto"}); err != nil {
+		t.Fatal(err)
+	}
+	if row, _ := d.GetTool(key); !reflect.DeepEqual(row.Agents, []string{"planner", "auto"}) || row.Description != "管理员改过的描述" || row.Enabled {
+		t.Fatalf("system tool after replacing its binding: %+v", row)
+	}
+	// A custom tool and an unknown key are left alone.
+	if err := d.SetSystemToolAgents(custom, []string{"other"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetSystemToolAgents("merged_tool_state_unknown", []string{"other"}); err != nil {
+		t.Fatal(err)
+	}
+	if row, _ := d.GetTool(custom); row.System || !reflect.DeepEqual(row.Agents, []string{"my_agent"}) {
 		t.Fatalf("custom tool was modified: %+v", row)
+	}
+
+	// ToolTextDigests gives the fingerprint a row gets when RefreshToolDefaults stores the same
+	// text. Whitespace and key order of the schema do not matter (PostgreSQL normalizes both as
+	// jsonb); an empty schema is the empty object.
+	texts := []ToolText{
+		{Key: key, Description: "本版默认说明", Schema: json.RawMessage(`{"type":"object","properties":{"q":{"type":"string"}}}`)},
+		{Key: custom, Description: "本版默认说明", Schema: json.RawMessage(`{ "properties" : { "q" : {"type":"string"} } , "type":"object" }`)},
+	}
+	digests, err := d.ToolTextDigests(texts)
+	if err != nil || len(digests) != 2 || digests[key] == "" || digests[custom] == "" {
+		t.Fatalf("digests = %v, %v", digests, err)
+	}
+	if digests[key] != digests[custom] {
+		t.Fatalf("the same schema spelled differently got different fingerprints: %s / %s", digests[key], digests[custom])
+	}
+	if err := d.RefreshToolDefaults(key, texts[0].Description, texts[0].Schema); err != nil {
+		t.Fatal(err)
+	}
+	if got := fingerprint(); got != digests[key] {
+		t.Fatalf("fingerprint of the stored row = %s, ToolTextDigests said %s", got, digests[key])
+	}
+	if empty, err := d.ToolTextDigests([]ToolText{{Key: key, Description: "", Schema: nil}}); err != nil || len(empty) != 1 || empty[key] == digests[key] {
+		t.Fatalf("digests of an empty text = %v, %v", empty, err)
 	}
 }
 

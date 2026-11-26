@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,10 +14,11 @@ import (
 	"github.com/Autumn-27/artex/traffic"
 )
 
-// 本文件对应合并版的一次性迁移（refreshBuiltinToolSchemas 全量刷新、seedMergedDefaultBindings、
-// reseedSeededAgentPrompts，以及 asset_mapper 退役）：两个前任版本留下的数据库，经过本版本的首次
-// 启动之后，内置配置必须与全新库一致。每个用例各用一个临时库（scratchDSN），走真实的启动路径
-// （db.Open 的 seedBuiltins + New 里的播种），不碰共享测试库。
+// 本文件对应合并版的一次性迁移（refreshBuiltinToolSchemas、seedMergedDefaultBindings、
+// reseedSeededPrompts，以及 asset_mapper 退役），按用户定的规则：两个前任版本留下的数据库，经过本
+// 版本的首次启动之后，内置提示词与本版本的默认一致（旧版本留在历史里）；内置工具的说明、参数和
+// 默认绑定只对「仍是上游原版默认值」的条目对齐，管理员改过的保持不变。每个用例各用一个临时库
+// （scratchDSN），走真实的启动路径（db.Open 的 seedBuiltins + New 里的播种），不碰共享测试库。
 
 // mergedSeedFlags 是本次合并自己的一次性标记：两个前任版本的数据库里都没有。
 var mergedSeedFlags = []string{"tool_schema_refresh_v10_merge", "merged_default_bindings_v1", "merged_prompt_reseed_v1"}
@@ -145,9 +147,12 @@ func assertPromptsOnCodeDefaults(t *testing.T, pg *db.DB, except ...string) {
 // default: description, schema and its default binding. exactBindings also demands the code's
 // order and nothing else; otherwise the row only has to contain every default agent, for rows
 // the caller gave keys of its own.
-func assertToolsOnCodeDefaults(t *testing.T, pg *db.DB, exactBindings bool) {
+func assertToolsOnCodeDefaults(t *testing.T, pg *db.DB, exactBindings bool, except ...string) {
 	t.Helper()
 	for _, ct := range codeSeededTools(pg) {
+		if contains(except, ct.key) {
+			continue
+		}
 		row, err := pg.GetTool(ct.key)
 		if err != nil || row == nil || !row.System {
 			t.Errorf("tool %s is missing after the start: %v", ct.key, err)
@@ -159,6 +164,50 @@ func assertToolsOnCodeDefaults(t *testing.T, pg *db.DB, exactBindings bool) {
 		same := reflect.DeepEqual(row.Agents, ct.agents)
 		if !same && (exactBindings || !containsAll(row.Agents, ct.agents)) {
 			t.Errorf("binding of tool %s = %v, want the code default %v", ct.key, row.Agents, ct.agents)
+		}
+	}
+}
+
+// assertOnlyEditedToolsCountAsEdited classifies every system tool row the code seeds the way the
+// pass does, after a start: exactly the keys in edited may count as changed before the upgrade.
+// A tool only one parent had is inserted with the default and must not be reported as edited,
+// and a row the pass realigned is this release's default afterwards.
+func assertOnlyEditedToolsCountAsEdited(t *testing.T, pg *db.DB, edited ...string) {
+	t.Helper()
+	tools := codeSeededTools(pg)
+	keys := make([]string, 0, len(tools))
+	texts := make([]db.ToolText, 0, len(tools))
+	for _, ct := range tools {
+		raw, err := json.Marshal(ct.schema)
+		if err != nil {
+			t.Fatalf("code schema of %s: %v", ct.key, err)
+		}
+		keys = append(keys, ct.key)
+		texts = append(texts, db.ToolText{Key: ct.key, Description: ct.desc, Schema: raw})
+	}
+	states, err := pg.SystemToolStates(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := pg.ToolTextDigests(texts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, st := range states {
+		switch classifyToolText(st.Key, st.Digest, current[st.Key]) {
+		case toolTextEdited:
+			seen[st.Key] = true
+			if !contains(edited, st.Key) {
+				t.Errorf("tool %s counts as edited before the upgrade, want this release's default", st.Key)
+			}
+		case toolTextParent:
+			t.Errorf("tool %s still is the parent's default after the start", st.Key)
+		}
+	}
+	for _, key := range edited {
+		if !seen[key] {
+			t.Errorf("tool %s does not count as edited before the upgrade", key)
 		}
 	}
 }
@@ -288,10 +337,35 @@ func simulateARTEXIOTDatabase(t *testing.T, pg *db.DB) map[string]string {
 	return old
 }
 
-// A database created by either parent must, after the first start of this build, run on the
-// merged built-in defaults: prompts, tool descriptions / schemas, default bindings and the
-// builtin agent rows — the same state as a database this build created from scratch. The old
-// prompt versions stay in the history.
+// adoptPlantedAsParentDefaults registers every system tool row of the aged database as what the
+// simulated parent release shipped. The simulations stand in for a parent; for the pass, what
+// the parent left behind is its default (in production the table comes from databases the parent
+// binaries created, see legacy_tool_defaults.go). The returned function restores the real table.
+func adoptPlantedAsParentDefaults(t *testing.T, pg *db.DB) func() {
+	t.Helper()
+	keys := []string{}
+	for _, ct := range codeSeededTools(pg) {
+		keys = append(keys, ct.key)
+	}
+	states, err := pg.SystemToolStates(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := parentToolDefaults
+	parentToolDefaults = legacyDefaults{text: map[string]map[string]string{}, agents: map[string]map[string][]string{}}
+	for _, st := range states {
+		parentToolDefaults.text[st.Key] = map[string]string{"planted": st.Digest}
+		parentToolDefaults.agents[st.Key] = map[string][]string{"planted": slices.Clone(st.Agents)} // any order: the comparison sorts
+	}
+	return func() { parentToolDefaults = saved }
+}
+
+// A database created by either parent must, after the first start of this build, run on this
+// release's built-in defaults: prompts (the old versions stay in the history), and — for every
+// tool row that still is the parent's default — description, schema and default binding, the
+// same state as a database this build created from scratch. A tool row the administrator
+// changed before the upgrade keeps its description, its schema and its binding, default key
+// removed or not.
 func TestMergedSeedsConvergeFromEitherParent(t *testing.T) {
 	for _, parent := range []struct {
 		name     string
@@ -313,6 +387,38 @@ func TestMergedSeedsConvergeFromEitherParent(t *testing.T) {
 				t.Fatal(err)
 			}
 			old := parent.simulate(t, pg)
+			// From here on the planted rows count as the parent's shipped defaults …
+			t.Cleanup(adoptPlantedAsParentDefaults(t, pg))
+			// … so what the administrator changed on top of them must survive the upgrade: an
+			// edited description and schema, and a default key removed from the binding.
+			const editedSchema = `{"type":"object","properties":{"facts":{"type":"array","description":"管理员写的参数说明"}}}`
+			for _, q := range []string{
+				`UPDATE tools SET description='管理员改过的 record_fact 说明', schema='` + editedSchema + `'::jsonb WHERE key='record_fact'`,
+				`UPDATE tools SET agents=agents-'worker'::text WHERE key='record_fact'`,
+			} {
+				if _, err := pg.Exec(q); err != nil {
+					t.Fatalf("administrator edit: %v", err)
+				}
+			}
+			var recordFactAgents string
+			if err := pg.QueryRow(`SELECT agents::text FROM tools WHERE key='record_fact'`).Scan(&recordFactAgents); err != nil {
+				t.Fatal(err)
+			}
+			// A release before the parent's head had not run the finding-case tools' own refresh
+			// step yet (its flag is missing). That step must follow the same rule: the edited
+			// description of a finding-case tool survives it.
+			editedCaseTool := ""
+			if parent.name == "ruoji6" { // only RuoJi6/ARTEX has finding-case tool rows
+				editedCaseTool = "merge_finding_records"
+				for _, q := range []string{
+					`DELETE FROM settings WHERE key='finding_case_tools_v3_review'`,
+					`UPDATE tools SET description='管理员改过的 merge_finding_records 说明' WHERE key='merge_finding_records'`,
+				} {
+					if _, err := pg.Exec(q); err != nil {
+						t.Fatalf("administrator edit of the finding-case tool: %v", err)
+					}
+				}
+			}
 			if _, err := pg.Exec(`DELETE FROM settings WHERE key = ANY($1::text[])`, mergedSeedFlags); err != nil {
 				t.Fatal(err)
 			}
@@ -321,8 +427,22 @@ func TestMergedSeedsConvergeFromEitherParent(t *testing.T) {
 			m, stop = startMergedSeedServer(t, dsn)
 			defer stop()
 			assertPromptsOnCodeDefaults(t, m.pg)
-			assertToolsOnCodeDefaults(t, m.pg, true)
+			edited := []string{"record_fact"}
+			if editedCaseTool != "" {
+				edited = append(edited, editedCaseTool)
+			}
+			assertToolsOnCodeDefaults(t, m.pg, true, edited...)
+			assertOnlyEditedToolsCountAsEdited(t, m.pg, edited...)
 			assertPredecessorRetired(t, m.pg)
+			if row, _ := m.pg.GetTool("record_fact"); row == nil || row.Description != "管理员改过的 record_fact 说明" ||
+				!sameJSON(t, row.Schema, json.RawMessage(editedSchema)) || contains(row.Agents, "worker") {
+				t.Errorf("the administrator's edit of record_fact was overwritten: %+v", row)
+			}
+			if editedCaseTool != "" {
+				if row, _ := m.pg.GetTool(editedCaseTool); row == nil || row.Description != "管理员改过的 merge_finding_records 说明" {
+					t.Errorf("the administrator's edit of %s was overwritten by the finding-case tools' own step: %+v", editedCaseTool, row)
+				}
+			}
 			for key, text := range old {
 				if texts := promptTexts(t, m.pg, key); !contains(texts, text) {
 					t.Errorf("old prompt of %s was dropped from the history: %d versions", key, len(texts))
@@ -354,6 +474,7 @@ func TestMergedSeedsFreshDatabaseMatchesCodeDefaults(t *testing.T) {
 	m, stop := startMergedSeedServer(t, dsn)
 	assertPromptsOnCodeDefaults(t, m.pg)
 	assertToolsOnCodeDefaults(t, m.pg, true)
+	assertOnlyEditedToolsCountAsEdited(t, m.pg) // nothing was edited on a fresh database
 	before := map[string][]string{}
 	for _, key := range mergedSeededAgents {
 		before[key] = promptTexts(t, m.pg, key)
@@ -448,7 +569,8 @@ func TestMergedSeedsLeaveUserDataAlone(t *testing.T) {
 	defer stop()
 	pg = m.pg
 	assertPromptsOnCodeDefaults(t, m.pg, "reporter")
-	assertToolsOnCodeDefaults(t, m.pg, false)
+	assertToolsOnCodeDefaults(t, m.pg, false, "list_facts")
+	assertOnlyEditedToolsCountAsEdited(t, m.pg, "list_facts")
 	assertPredecessorRetired(t, m.pg)
 
 	// The user's own agent and its prompt.
@@ -467,13 +589,16 @@ func TestMergedSeedsLeaveUserDataAlone(t *testing.T) {
 		row.Kind != "command" || row.Deferred || row.Enabled || !reflect.DeepEqual(row.Agents, customTool.Agents) {
 		t.Errorf("custom tool was modified: %+v", row)
 	}
-	// The user's changes to built-in tool rows other than description / schema. (A default key
-	// the user removed is re-added by the pass on purpose — it realigns the default bindings.)
+	// The user's changes to built-in tool rows: an own key on the binding, an edited schema and
+	// description, and the switch — the pass only realigns rows that still are a parent default.
 	if row, _ := pg.GetTool("list_components"); !contains(row.Agents, userAgent) {
 		t.Errorf("the user's key on list_components was dropped: %v", row.Agents)
 	}
 	if row, _ := pg.GetTool("list_facts"); row.Enabled {
 		t.Error("the user's switch-off of list_facts was undone")
+	}
+	if row, _ := pg.GetTool("list_facts"); row.Description != "" || !sameJSON(t, row.Schema, json.RawMessage(`{"type":"object","properties":{"limit":{"type":"integer","description":"用户改过的参数说明"}}}`)) {
+		t.Errorf("the user's edit of list_facts was overwritten: %q %s", row.Description, row.Schema)
 	}
 	// The replaced prompt version stays in the history verbatim.
 	if texts := promptTexts(t, pg, "worker"); !contains(texts, editedWorkerPrompt) {
@@ -482,5 +607,43 @@ func TestMergedSeedsLeaveUserDataAlone(t *testing.T) {
 	var kept int
 	if err := pg.QueryRow(`SELECT count(*) FROM conversations WHERE agent_key='asset_mapper'`).Scan(&kept); err != nil || kept != 1 {
 		t.Errorf("conversations of the retired agent must be kept: count=%d err=%v", kept, err)
+	}
+}
+
+// The generated table of the parent releases' tool rows is well formed: every tool it lists a
+// binding for also has fingerprints, each binding is sorted and free of the retired agents, and
+// it names both parents.
+func TestParentToolDefaultsTableIsWellFormed(t *testing.T) {
+	seen := map[string]bool{}
+	for key, lineages := range legacyToolAgents {
+		if _, ok := legacyToolText[key]; !ok {
+			t.Errorf("binding of %s has no fingerprint", key)
+		}
+		for lineage, agents := range lineages {
+			seen[lineage] = true
+			if !slices.IsSorted(agents) {
+				t.Errorf("binding of %s for %s is not sorted: %v", key, lineage, agents)
+			}
+			if contains(agents, "auditor") || contains(agents, "asset_mapper") {
+				t.Errorf("binding of %s for %s names a retired agent: %v", key, lineage, agents)
+			}
+		}
+	}
+	for key, lineages := range legacyToolText {
+		if len(lineages) == 0 {
+			t.Errorf("tool %s has no fingerprint", key)
+		}
+		for lineage, digest := range lineages {
+			seen[lineage] = true
+			if len(digest) != 64 {
+				t.Errorf("fingerprint of %s for %s is not a sha256 hex string", key, lineage)
+			}
+		}
+	}
+	if !seen["ruoji6"] || !seen["artex-iot"] {
+		t.Errorf("the table must cover both parents, saw %v", seen)
+	}
+	if parentToolDefaults.text == nil || parentToolDefaults.agents == nil {
+		t.Fatal("the seed steps would consult an empty table")
 	}
 }

@@ -43,6 +43,9 @@ func testCaseServer(t *testing.T) (*Server, int64, []int64) {
 	return &Server{m: &Manager{pg: pg}}, task.ID, ids
 }
 
+// The step realigns the description and schema of a row that still is what an earlier release
+// shipped, completes the binding without touching the administrator's own keys and the switch,
+// and leaves an edited row's text alone.
 func TestFindingCaseToolMigrationPreservesBindings(t *testing.T) {
 	s, _, _ := testCaseServer(t)
 	pg := s.m.pg
@@ -116,6 +119,25 @@ func TestFindingCaseToolMigrationPreservesBindings(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// The planted rows stand for what an earlier release shipped, so for this pass they are
+			// an upstream default and get realigned — except get_finding_record, which stands for
+			// a row the administrator changed: its text is not an upstream default and is kept.
+			saved := parentToolDefaults
+			parentToolDefaults = legacyDefaults{text: map[string]map[string]string{}, agents: map[string]map[string][]string{}}
+			t.Cleanup(func() { parentToolDefaults = saved })
+			keys := []string{}
+			for _, tool := range s.findingCaseTools() {
+				if tool.Name() != "get_finding_record" {
+					keys = append(keys, tool.Name())
+				}
+			}
+			states, err := pg.SystemToolStates(keys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, st := range states {
+				parentToolDefaults.text[st.Key] = map[string]string{"earlier release": st.Digest}
+			}
 			s.seedFindingCaseTools()
 			for _, tool := range s.findingCaseTools() {
 				row, err := pg.GetTool(tool.Name())
@@ -125,6 +147,12 @@ func TestFindingCaseToolMigrationPreservesBindings(t *testing.T) {
 				wantReporter := !tc.v2 && (!tc.v1 || tool.Name() == "complete_finding_case_review")
 				if contains(row.Agents, "reporter") != wantReporter || contains(row.Agents, "custom-agent") == tc.fresh || row.Enabled != tc.fresh {
 					t.Fatalf("binding/enabled configuration changed incorrectly: %+v", row)
+				}
+				if tool.Name() == "get_finding_record" && !tc.fresh {
+					if row.Description != "old description" || string(row.Schema) != "{}" {
+						t.Fatalf("the edited description/schema of get_finding_record was overwritten: %+v", row)
+					}
+					continue
 				}
 				if row.Description != tool.Description() || len(row.Schema) <= 2 {
 					t.Fatalf("description/schema not refreshed: %+v", row)

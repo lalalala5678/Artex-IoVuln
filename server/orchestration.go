@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -650,47 +651,170 @@ func (s *Server) migrateReporterWorkflow() {
 	}
 }
 
-// refreshBuiltinToolSchemas propagates code description/schema changes on the built-in
-// tools (orchestration + platform, the built-in agent tools, the traffic host tools)
-// into already-seeded rows ONCE per version flag — SeedTool is first-insert-only, so a
-// new param (e.g. spawn_task 的 llm_profile) never reaches an old DB otherwise. Preserves
-// each tool's agent binding + enabled flag.
-// Bump the flag whenever these tools' schemas/descriptions change in code.
+// legacyDefaults is the table of tool rows the parent releases ship (legacy_tool_defaults.go).
+// The two merge steps below read it through a variable so a test can register the rows its
+// simulation of a parent plants.
+type legacyDefaults struct {
+	text   map[string]map[string]string   // tool key → parent release → fingerprint of description and schema
+	agents map[string]map[string][]string // tool key → parent release → default binding, sorted
+}
+
+var parentToolDefaults = legacyDefaults{text: legacyToolText, agents: legacyToolAgents}
+
+// isParentDefaultText reports whether a system tool row's fingerprint is one a parent release
+// shipped, i.e. whether the row is still untouched.
+func (l legacyDefaults) isParentDefaultText(key, digest string) bool {
+	for _, shipped := range l.text[key] {
+		if shipped == digest {
+			return true
+		}
+	}
+	return false
+}
+
+// isParentDefaultAgents reports whether a system tool row's agent binding is the one a parent
+// release shipped, compared as a set (the order of either list does not matter).
+func (l legacyDefaults) isParentDefaultAgents(key string, agents []string) bool {
+	sorted := slices.Clone(agents)
+	slices.Sort(sorted)
+	for _, shipped := range l.agents[key] {
+		if slices.Equal(sorted, slices.Sorted(slices.Values(shipped))) {
+			return true
+		}
+	}
+	return false
+}
+
+// toolTextClass says how the description and schema of a stored system tool row relate to
+// this release's default.
+type toolTextClass int
+
+const (
+	toolTextCurrent toolTextClass = iota // already this release's default
+	toolTextParent                       // untouched: what a parent release shipped
+	toolTextEdited                       // changed before the upgrade: keep it
+)
+
+// classifyToolText compares a stored row (its fingerprint) with the fingerprint of the code
+// default. A row that already carries the default is neither refreshed nor reported as edited:
+// a tool only one parent had is inserted with the default before the pass runs.
+func classifyToolText(key, stored, current string) toolTextClass {
+	switch {
+	case stored == current:
+		return toolTextCurrent
+	case parentToolDefaults.isParentDefaultText(key, stored):
+		return toolTextParent
+	}
+	return toolTextEdited
+}
+
+// realignToolText brings an existing system tool row's description and schema to the code
+// default when the row still is what a parent release shipped — the rule of
+// refreshBuiltinToolSchemas, for a step that seeds a tool list of its own. A missing row is
+// left to the caller's SeedTool; a row an administrator changed is kept.
+func (s *Server) realignToolText(name, desc string, schema json.RawMessage) error {
+	states, err := s.m.pg.SystemToolStates([]string{name})
+	if err != nil || len(states) != 1 {
+		return err
+	}
+	code, err := s.m.pg.ToolTextDigests([]db.ToolText{{Key: name, Description: desc, Schema: schema}})
+	if err != nil {
+		return err
+	}
+	if classifyToolText(name, states[0].Digest, code[name]) != toolTextParent {
+		return nil
+	}
+	return s.m.pg.RefreshToolDefaults(name, desc, schema)
+}
+
+// refreshBuiltinToolSchemas brings the built-in tools' description and schema (orchestration +
+// platform, the built-in agent tools, the traffic host tools) of an old database to this
+// release's defaults ONCE per version flag, and only for rows that still are what a parent
+// release shipped. SeedTool is first-insert-only, so a database of RuoJi6/ARTEX would otherwise
+// keep the asset-era rows: add_hint / add_intent / record_fact / record_intelligence take
+// asset_ids, add_task_scope has no firmware/device kinds, and the model passing the old schema
+// silently loses the component link. A row an administrator changed is kept and listed in the
+// log (the owner's decision: prompts are realigned, edited tool texts are not). The agent
+// binding and the enabled flag of every row are preserved.
 func (s *Server) refreshBuiltinToolSchemas() {
-	// 合并版：两侧各自 bump 过一次刷新标记（RuoJi6 v8_finding_case_tools、ARTEX-IOT v9_poc_files_param），
-	// 这里用新标记再刷一次，保证来自任一侧的老库都把两侧新增/变更的工具 schema 补齐。
 	const flag = "tool_schema_refresh_v10_merge"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
-	refresh := func(name, desc string, schema any) {
+	type codeDefault struct {
+		name, desc string
+		schema     json.RawMessage
+	}
+	defaults, texts := []codeDefault{}, []db.ToolText{}
+	add := func(name, desc string, schema any) {
 		raw, err := json.Marshal(schema)
 		if err != nil {
-			log.Printf("[tools] refresh %s schema failed: %v", name, err)
+			log.Printf("[tools] 内置工具 %s 的参数定义无法序列化，下次启动重试: %v", name, err)
 			return
 		}
-		if err := s.m.pg.RefreshToolDefaults(name, desc, raw); err != nil {
-			log.Printf("[tools] refresh %s desc failed: %v", name, err)
+		if string(raw) == "null" {
+			raw = json.RawMessage("{}") // no schema defined: the empty object, as SeedTool stores it
 		}
+		defaults = append(defaults, codeDefault{name, desc, raw})
+		texts = append(texts, db.ToolText{Key: name, Description: desc, Schema: raw})
 	}
-	tools := append(s.orchestrationTools(), s.platformTools()...)
-	for _, t := range tools {
-		refresh(t.Name(), t.Description(), t.InputSchema())
+	for _, t := range append(s.orchestrationTools(), s.platformTools()...) {
+		add(t.Name(), t.Description(), t.InputSchema())
 	}
-	// 内置 agent 工具也整体刷成代码默认。RuoJi6 老库的行还是资产模型那一版（add_hint / add_intent /
-	// record_fact / record_intelligence 的入参叫 asset_ids，add_task_scope 没有 firmware/device 类型和
-	// sha256，list_companies / node_detail / graph_overview 等带资产措辞），模型照旧 schema 传
-	// asset_ids 会静默丢掉组件关联。此前只定点刷 goal_met / insert_components / list_facts /
-	// report_finding / save_poc（旧描述误导、新增入参等），这里改为 BuiltinToolSeeds 全量，它们自然包含在内。
 	for _, sd := range agent.BuiltinToolSeeds() {
-		refresh(sd.Key, sd.Desc, sd.Schema)
+		add(sd.Key, sd.Desc, sd.Schema)
 	}
 	// 流量 host 工具同理：首插入在 wireTools，ARTEX-IOT 老库的 traffic_get 还停在旧的描述与 schema。
 	for _, t := range traffic.SeedToolMetas() {
-		refresh(t.Name(), t.Description(), t.InputSchema())
+		add(t.Name(), t.Description(), t.InputSchema())
+	}
+	keys := make([]string, 0, len(defaults))
+	for _, d := range defaults {
+		keys = append(keys, d.name)
+	}
+	states, err := s.m.pg.SystemToolStates(keys)
+	if err != nil {
+		log.Printf("[tools] 读取内置工具状态失败，下次启动重试: %v", err)
+		return
+	}
+	codeDigests, err := s.m.pg.ToolTextDigests(texts)
+	if err != nil {
+		log.Printf("[tools] 计算内置工具默认值指纹失败，下次启动重试: %v", err)
+		return
+	}
+	digests := make(map[string]string, len(states))
+	for _, st := range states {
+		digests[st.Key] = st.Digest
+	}
+	refreshed, kept := []string{}, []string{}
+	current, failed := 0, false
+	for _, d := range defaults {
+		digest, seeded := digests[d.name]
+		if !seeded {
+			continue // not in the database yet: SeedTool inserts the code default
+		}
+		switch classifyToolText(d.name, digest, codeDigests[d.name]) {
+		case toolTextCurrent:
+			current++
+		case toolTextParent:
+			if err := s.m.pg.RefreshToolDefaults(d.name, d.desc, d.schema); err != nil {
+				log.Printf("[tools] 刷新内置工具 %s 失败，下次启动重试: %v", d.name, err)
+				failed = true
+				continue
+			}
+			refreshed = append(refreshed, d.name)
+		default:
+			kept = append(kept, d.name)
+		}
+	}
+	if failed || len(texts) != len(defaults) {
+		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
-	log.Printf("[tools] 已把内置工具的描述与 schema 刷成代码默认(一次性)")
+	log.Printf("[tools] 已把 %d 个仍是上游原版默认值的内置工具的说明与参数刷成本版本默认，%d 个已是本版本默认(一次性)", len(refreshed), current)
+	if len(kept) > 0 {
+		log.Printf("[tools] %d 个内置工具的说明或参数不是上游原版默认值（升级前被修改过），保持不变: %s", len(kept), strings.Join(kept, ", "))
+	}
 }
 
 // unbindGoalMetDefault removes goal_met's default "planner" binding ONCE (guarded by
@@ -1094,43 +1218,59 @@ func (s *Server) seedAutoDefaultBindings() {
 	_ = s.m.pg.SetSetting(flag, "true")
 }
 
-// seedMergedDefaultBindings 把内置工具的默认绑定补齐到合并版的代码默认（一次性）。SeedTool 首插入
-// only：一个老库里的工具行只在首次入库时拿到当时的默认绑定，之后只被各自带标记的回填补过。两个
-// 前身各有各的回填和标记，来自任一前身的老库都是「自己那侧的标记已置、另一侧新增的默认绑定没有
-// 对应回填」，于是停在半套默认上——ARTEX-IOT 老库的 finding-case 工具没绑 auto、list_components /
-// list_companies 没绑 component_mapper；RuoJi6 老库的 list_companies 绑的是已下线的 asset_mapper
-// （db.Open 时已原地改名为 component_mapper）。这里按代码默认只补不删：补齐后恰好等于默认集合的行
-// 按代码顺序存，与全新库的行逐字一致；带用户自己加的 agent 的行只把缺的默认项补在后面，其余顺序不动。
-// 出错不落标记，下次启动重试。
+// seedMergedDefaultBindings brings the default bindings of an old database's built-in tools
+// (the built-in agent tools and the orchestration / platform tools) to this release's defaults
+// ONCE, and only for rows whose binding still is what a parent release shipped. SeedTool is
+// first-insert-only and each backfill only trusts its own flag, so a database of one parent is
+// left half way: ARTEX-IOT's finding-case tools lack auto, its list_components / list_companies
+// lack component_mapper, RuoJi6's list_companies names the retired asset_mapper (handed over to
+// component_mapper in db.Open before this runs). A row whose binding an administrator changed —
+// a default key removed, an own key added — is kept and listed in the log (the owner's
+// decision). A row that already is the default is left alone. On a database error the flag stays
+// unset and the next start retries.
 func (s *Server) seedMergedDefaultBindings() {
 	const flag = "merged_default_bindings_v1"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
-	changed := 0
-	bind := func(key string, agents []string) bool {
-		added, err := s.m.pg.AddDefaultToolBindings(key, agents)
-		if err != nil {
-			log.Printf("[tools] %s 默认绑定补齐失败: %v", key, err)
-			return false // 出错则不落 flag，下次启动重试
-		}
-		if added {
-			changed++
-		}
-		return true
-	}
+	defaults := map[string][]string{}
 	for _, sd := range agent.BuiltinToolSeeds() {
-		if !bind(sd.Key, sd.Agents) {
-			return
-		}
+		defaults[sd.Key] = sd.Agents
 	}
 	for _, t := range append(s.orchestrationTools(), s.platformTools()...) {
-		if !bind(t.Name(), orchestrationToolAgents(t.Name())) {
+		defaults[t.Name()] = orchestrationToolAgents(t.Name())
+	}
+	keys := make([]string, 0, len(defaults))
+	for key := range defaults {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	states, err := s.m.pg.SystemToolStates(keys)
+	if err != nil {
+		log.Printf("[tools] 读取内置工具绑定失败，下次启动重试: %v", err)
+		return
+	}
+	changed, kept := 0, []string{}
+	for _, st := range states {
+		def := defaults[st.Key]
+		if slices.Equal(st.Agents, def) {
+			continue
+		}
+		if !parentToolDefaults.isParentDefaultAgents(st.Key, st.Agents) {
+			kept = append(kept, st.Key)
+			continue
+		}
+		if err := s.m.pg.SetSystemToolAgents(st.Key, def); err != nil {
+			log.Printf("[tools] 更新内置工具 %s 的默认绑定失败，下次启动重试: %v", st.Key, err)
 			return
 		}
+		changed++
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
-	log.Printf("[tools] 已按合并版代码默认补齐内置工具绑定: %d 个工具(一次性)", changed)
+	log.Printf("[tools] 已把 %d 个仍是上游原版默认值的内置工具绑定改为本版本默认(一次性)", changed)
+	if len(kept) > 0 {
+		log.Printf("[tools] %d 个内置工具的绑定不是上游原版默认值（升级前被修改过），保持不变: %s", len(kept), strings.Join(kept, ", "))
+	}
 }
 
 // seededPromptDefaults lists every agent whose prompt the code seeds, with the
