@@ -38,6 +38,11 @@ func restoreFindingTrafficTx(tx *sql.Tx, snapshot *TaskArchiveSnapshot) error {
 	if err != nil {
 		return err
 	}
+	defaults, err := archiveColumnDefaults(tx, "finding_traffic_bindings")
+	if err != nil {
+		return err
+	}
+	fillArchiveRowDefaults(rows, defaults)
 	if len(rows) > 0 && snapshot.FormatVersion < 3 {
 		return ErrTaskArchiveFormatMismatch
 	}

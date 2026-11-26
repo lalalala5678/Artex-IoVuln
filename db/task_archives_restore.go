@@ -197,6 +197,7 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 		return nil, fmt.Errorf("%w: restore snapshot identity/state mismatch", ErrTaskArchiveState)
 	}
 	warnings := []string{}
+	warnings = append(warnings, normalizeLegacyAssetArchive(snapshot.Tables)...)
 	componentMap, componentWarnings, err := restoreArchiveComponents(tx, taskID, snapshot.Tables["components"])
 	if err != nil {
 		return nil, err
@@ -415,8 +416,96 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 	if rawRowCount(raw) == 0 {
 		return nil
 	}
-	_, err := tx.Exec(`INSERT INTO `+table+` SELECT * FROM json_populate_recordset(NULL::`+table+`,$1::json)`, string(raw))
+	raw, err := fillArchiveRowsWithDefaults(tx, table, raw)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO `+table+` SELECT * FROM json_populate_recordset(NULL::`+table+`,$1::json)`, string(raw))
 	return err
+}
+
+// archiveColumnDefaults returns the default value of every NOT NULL column of the table that
+// has one and is not fed by a sequence. An archive written by an older release lacks the columns
+// that release did not have (RuoJi6/ARTEX archives have no exploration_nodes.experience,
+// findings.poc_files or *.component_ids); json_populate_record(set) then inserts NULL for them and
+// trips the NOT NULL constraint, although an ordinary INSERT would have used the column default.
+// PostgreSQL evaluates the default expressions itself, once per call, so the value is exactly the
+// column default and the list never has to be kept by hand.
+func archiveColumnDefaults(tx *sql.Tx, table string) (map[string]json.RawMessage, error) {
+	rows, err := tx.Query(`
+SELECT a.attname, pg_get_expr(d.adbin, d.adrelid)
+FROM pg_attribute a
+JOIN pg_class c ON c.oid = a.attrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = current_schema()
+JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+WHERE c.relname = $1 AND a.attnum > 0 AND NOT a.attisdropped AND a.attnotnull
+  AND pg_get_expr(d.adbin, d.adrelid) !~* 'nextval'
+ORDER BY a.attnum`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names, exprs []string
+	for rows.Next() {
+		var name, expr string
+		if err := rows.Scan(&name, &expr); err != nil {
+			return nil, err
+		}
+		names, exprs = append(names, name), append(exprs, expr)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	defaults := make(map[string]json.RawMessage, len(names))
+	if len(names) == 0 {
+		return defaults, nil
+	}
+	selects := make([]string, 0, len(names))
+	targets := make([]any, 0, len(names))
+	values := make([][]byte, len(names))
+	for i, expr := range exprs {
+		selects = append(selects, fmt.Sprintf("to_jsonb((%s)) AS d%d", expr, i))
+		targets = append(targets, &values[i])
+	}
+	if err := tx.QueryRow("SELECT " + strings.Join(selects, ", ")).Scan(targets...); err != nil {
+		return nil, fmt.Errorf("evaluate column defaults of %s: %w", table, err)
+	}
+	for i, name := range names {
+		if len(values[i]) > 0 {
+			defaults[name] = json.RawMessage(values[i])
+		}
+	}
+	return defaults, nil
+}
+
+// fillArchiveRowDefaults adds the column default to every row that lacks the key. A row that
+// carries the key is left exactly as archived.
+func fillArchiveRowDefaults(rows []map[string]any, defaults map[string]json.RawMessage) {
+	if len(defaults) == 0 {
+		return
+	}
+	for _, row := range rows {
+		for column, value := range defaults {
+			if _, present := row[column]; !present {
+				row[column] = value
+			}
+		}
+	}
+}
+
+// fillArchiveRowsWithDefaults decodes archived rows and applies fillArchiveRowDefaults; the
+// raw value is returned untouched when the table has no such column.
+func fillArchiveRowsWithDefaults(tx *sql.Tx, table string, raw json.RawMessage) (json.RawMessage, error) {
+	defaults, err := archiveColumnDefaults(tx, table)
+	if err != nil || len(defaults) == 0 {
+		return raw, err
+	}
+	rows, err := decodeArchiveRows(raw)
+	if err != nil {
+		return nil, err
+	}
+	fillArchiveRowDefaults(rows, defaults)
+	return json.Marshal(rows)
 }
 
 func insertArchiveJSONSequenceRows(tx *sql.Tx, table string, reader io.Reader) (int64, error) {
@@ -428,7 +517,12 @@ func insertArchiveJSONSequenceRows(tx *sql.Tx, table string, reader io.Reader) (
 		return 0, err
 	}
 	defer statement.Close()
+	defaults, err := archiveColumnDefaults(tx, table)
+	if err != nil {
+		return 0, err
+	}
 	decoder := json.NewDecoder(reader)
+	decoder.UseNumber()
 	var count int64
 	for {
 		var raw json.RawMessage
@@ -440,6 +534,16 @@ func insertArchiveJSONSequenceRows(tx *sql.Tx, table string, reader io.Reader) (
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 || trimmed[0] != '{' {
 			return 0, errors.New("streamed archive row must be a JSON object")
+		}
+		if len(defaults) > 0 {
+			var row map[string]any
+			if err := json.Unmarshal(trimmed, &row); err != nil {
+				return 0, err
+			}
+			fillArchiveRowDefaults([]map[string]any{row}, defaults)
+			if trimmed, err = json.Marshal(row); err != nil {
+				return 0, err
+			}
 		}
 		if _, err := statement.Exec(string(trimmed)); err != nil {
 			return 0, err
@@ -454,6 +558,11 @@ func restoreArchiveComponents(tx *sql.Tx, taskID int64, raw json.RawMessage) (ma
 	if err != nil {
 		return nil, nil, err
 	}
+	defaults, err := archiveColumnDefaults(tx, "components")
+	if err != nil {
+		return nil, nil, err
+	}
+	fillArchiveRowDefaults(rows, defaults)
 	mapping := make(map[int64]int64, len(rows))
 	warnings := []string{}
 	for _, row := range rows {
@@ -644,6 +753,11 @@ func restoreTaskScopes(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	if len(kept) == 0 {
 		return warnings, nil
 	}
+	defaults, err := archiveColumnDefaults(tx, "task_scope")
+	if err != nil {
+		return warnings, err
+	}
+	fillArchiveRowDefaults(kept, defaults)
 	encoded, _ := json.Marshal(kept)
 	_, err = tx.Exec(`INSERT INTO task_scope SELECT * FROM json_populate_recordset(NULL::task_scope,$1::json) ON CONFLICT DO NOTHING`, string(encoded))
 	return warnings, err
@@ -720,9 +834,91 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	defaults, err := archiveColumnDefaults(tx, "intercept_pending")
+	if err != nil {
+		return err
+	}
+	fillArchiveRowDefaults(rows, defaults)
 	encoded, _ := json.Marshal(rows)
 	_, err = tx.Exec(`INSERT INTO intercept_pending SELECT * FROM json_populate_recordset(NULL::intercept_pending,$1::json)`, string(encoded))
 	return err
+}
+
+// archiveRestoredTables lists every table an archive of this release carries and the restore
+// reads. Any other table in an archive belongs to a release that had features this release does
+// not have; its rows are skipped and reported through a warning.
+var archiveRestoredTables = map[string]bool{
+	"tasks": true, "explorations": true, "exploration_nodes": true, "exploration_edges": true,
+	"exploration_anchors": true, "task_constraints": true, "activity": true, "task_relations": true,
+	"task_component_links": true, "task_llm_profiles": true, "task_scope": true, "findings": true,
+	"task_intelligence": true, "finding_traffic_bindings": true, "traffic_evidence_snapshots": true,
+	"llm_records": true, "llm_usage": true, "skill_usage": true, "tool_usage": true,
+	"intercept_pending": true, "side_question_sessions": true, "side_question_requests": true,
+	"components": true,
+}
+
+// normalizeLegacyAssetArchive adapts a task archive written by RuoJi6/ARTEX (the network-asset
+// model) to the component model the same way the in-place database migration adapts such a
+// database:
+//   - exploration anchors that point at assets are dropped: the assets are gone, and their ids
+//     are never reinterpreted as component ids;
+//   - findings.asset_ids and task_intelligence.asset_ids become empty component_ids;
+//   - the asset tables (assets, task_asset_links, task_intercept_rules,
+//     asset_intercept_rules) are not restored.
+//
+// The task row's share_global_assets is honoured by restoreTaskStub. Nothing is guessed: the
+// caller is told what was not restored.
+func normalizeLegacyAssetArchive(tables map[string]json.RawMessage) []string {
+	warnings := []string{}
+	for _, legacy := range []string{"assets", "task_asset_links", "task_intercept_rules", "asset_intercept_rules"} {
+		if count := rawRowCount(tables[legacy]); count > 0 {
+			warnings = append(warnings, fmt.Sprintf("归档来自资产模型版本：表 %s 的 %d 行未恢复（资产模块已由组件模块取代）", legacy, count))
+		}
+		delete(tables, legacy)
+	}
+	for name, raw := range tables {
+		if !archiveRestoredTables[name] {
+			if count := rawRowCount(raw); count > 0 {
+				warnings = append(warnings, fmt.Sprintf("归档里的表 %s（%d 行）在本版本没有对应，未恢复", name, count))
+			}
+		}
+	}
+	if anchors, err := decodeArchiveRows(tables["exploration_anchors"]); err == nil {
+		kept := make([]map[string]any, 0, len(anchors))
+		dropped := 0
+		for _, row := range anchors {
+			if _, legacy := row["asset_id"]; legacy && row["component_id"] == nil {
+				dropped++
+				continue
+			}
+			kept = append(kept, row)
+		}
+		if dropped > 0 {
+			tables["exploration_anchors"], _ = json.Marshal(kept)
+			warnings = append(warnings, fmt.Sprintf("归档来自资产模型版本：%d 条资产锚点未恢复（资产已由组件取代）", dropped))
+		}
+	}
+	for _, table := range []string{"findings", "task_intelligence"} {
+		rows, err := decodeArchiveRows(tables[table])
+		if err != nil {
+			continue
+		}
+		cleared := 0
+		for _, row := range rows {
+			if _, legacy := row["asset_ids"]; legacy {
+				delete(row, "asset_ids")
+				if row["component_ids"] == nil {
+					row["component_ids"] = []any{}
+					cleared++
+				}
+			}
+		}
+		if cleared > 0 {
+			tables[table], _ = json.Marshal(rows)
+			warnings = append(warnings, fmt.Sprintf("归档来自资产模型版本：表 %s 的 %d 行资产关联已清空（资产已不存在）", table, cleared))
+		}
+	}
+	return warnings
 }
 
 func liveTaskExists(tx *sql.Tx, id int64) bool {

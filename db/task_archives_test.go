@@ -515,3 +515,192 @@ func assertArchiveGlobalStats(t *testing.T, d *DB, profileName, skillName, toolN
 		t.Fatalf("archive finding class %q missing", vulnclass)
 	}
 }
+
+// RuoJi6/ARTEX（网络资产模型）写的任务归档必须能在本版本恢复。那种归档的行里没有 ARTEX-IOT 后加的
+// 非空列（exploration_nodes.experience、findings.poc_files、*.component_ids），锚点与关联用的还是资产键。
+// 这里把本版本自己写的快照改写成 RuoJi6 归档的形状再恢复：缺键的列取列默认值，资产键按就地迁移的
+// 同一口径处理（锚点丢弃、关联清空、资产表不恢复），并且每一项丢弃都有警告。
+func TestTaskArchiveRestoreFromAssetEraArchive(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer d.Close()
+	name := fmt.Sprintf("asset-era-archive-%d", time.Now().UnixNano())
+	task, err := d.CreateTaskWithOptions("asset era archive", "goal", TaskCreateOptions{Name: name, ShareGlobalComponents: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, task.ID)
+		_, _ = d.Exec(`DELETE FROM components WHERE component_name = ANY($1::text[])`, []string{name})
+		_ = d.DeleteTask(task.ID)
+	})
+	if err := d.SetPaused(task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	_, _, componentIDs, err := d.Components().UpsertComponents([]int64{task.ID}, []ComponentInput{{Type: "web", Name: name}})
+	if err != nil || len(componentIDs) != 1 {
+		t.Fatalf("component fixture: %v %v", componentIDs, err)
+	}
+	store := d.Exploration(task.ExplorationID)
+	nodeID, err := store.AddNode(KindFact, map[string]any{"summary": "fact written before the upgrade"}, 1, "confirmed", "worker", []int64{componentIDs[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.AddFinding(task.ID, nodeID, "asset-era-vuln", "finding written before the upgrade", SeverityHigh, "summary", "evidence", "worker", []int64{componentIDs[0]}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RecordIntelligence(t.Context(), task.ID, 0, "worker", IntelligenceInput{
+		Kind: "lead", Title: "lead written before the upgrade", Content: "asset-era-fixture", Evidence: "asset-era-evidence",
+		Confidence: "observed", Status: "pending",
+		ComponentIDs: []int64{componentIDs[0]},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var nodesBefore, anchorsBefore int
+	if err := d.QueryRow(`SELECT count(*), count(*) FILTER (WHERE experience <> '') FROM exploration_nodes WHERE exploration_id=$1`, task.ExplorationID).Scan(&nodesBefore, new(int)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM exploration_anchors anchor JOIN exploration_nodes node ON node.id=anchor.node_id WHERE node.exploration_id=$1`, task.ExplorationID).Scan(&anchorsBefore); err != nil {
+		t.Fatal(err)
+	}
+	if nodesBefore < 2 || anchorsBefore != 1 {
+		t.Fatalf("fixture: nodes=%d anchors=%d", nodesBefore, anchorsBefore)
+	}
+	archive, err := d.QueueTaskArchive(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || claimed == nil || claimed.ID != archive.ID {
+		t.Fatalf("claim = %+v, %v", claimed, err)
+	}
+	var llmRecords bytes.Buffer
+	snapshot, err := d.SnapshotTaskArchiveWithLLMRecords(task.ID, &llmRecords)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CompleteTaskArchive(archive.ID, snapshot, "/tmp/test-task.tar.zst", "abc", 100, 50); err != nil {
+		t.Fatal(err)
+	}
+
+	// ---- rewrite the snapshot into the shape RuoJi6/ARTEX writes
+	tables := snapshot.Tables
+	rewrite := func(table string, change func(row map[string]any)) int {
+		t.Helper()
+		rows, err := decodeArchiveRows(tables[table])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			change(row)
+		}
+		tables[table], _ = json.Marshal(rows)
+		return len(rows)
+	}
+	if n := rewrite("exploration_nodes", func(row map[string]any) {
+		delete(row, "experience")
+		delete(row, "experience_at")
+	}); n != int(nodesBefore) {
+		t.Fatalf("archived nodes = %d", n)
+	}
+	if n := rewrite("exploration_anchors", func(row map[string]any) {
+		row["asset_id"] = row["component_id"]
+		delete(row, "component_id")
+	}); n != 1 {
+		t.Fatalf("archived anchors = %d", n)
+	}
+	rewrite("findings", func(row map[string]any) {
+		row["asset_ids"] = row["component_ids"]
+		delete(row, "component_ids")
+		delete(row, "poc_files")
+	})
+	rewrite("task_intelligence", func(row map[string]any) {
+		row["asset_ids"] = row["component_ids"]
+		delete(row, "component_ids")
+	})
+	rewrite("tasks", func(row map[string]any) {
+		row["share_global_assets"] = row["share_global_components"]
+		delete(row, "share_global_components")
+	})
+	tables["assets"] = tables["components"]
+	delete(tables, "components")
+	tables["task_asset_links"] = tables["task_component_links"]
+	delete(tables, "task_component_links")
+	tables["task_intercept_rules"] = json.RawMessage(`[{"id":1,"task_id":1,"rule":"deny"}]`)
+
+	// ---- restore
+	if _, err := d.QueueTaskArchiveRestore(archive.ID); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || claimed == nil || claimed.State != Restoring {
+		t.Fatalf("restore claim = %+v, %v", claimed, err)
+	}
+	warnings, err := d.RestoreTaskArchiveWithLLMRecords(archive.ID, snapshot, int64((10 * time.Minute).Seconds()), bytes.NewReader(llmRecords.Bytes()))
+	if err != nil {
+		t.Fatalf("restore of an asset-era archive: %v", err)
+	}
+
+	var nodes, withExperience, nullExperience, anchors, findings, intel, components int
+	if err := d.QueryRow(`SELECT count(*), count(*) FILTER (WHERE experience <> ''), count(*) FILTER (WHERE experience IS NULL) FROM exploration_nodes WHERE exploration_id=$1`, task.ExplorationID).Scan(&nodes, &withExperience, &nullExperience); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM exploration_anchors anchor JOIN exploration_nodes node ON node.id=anchor.node_id WHERE node.exploration_id=$1`, task.ExplorationID).Scan(&anchors); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM findings WHERE task_id=$1`, task.ID).Scan(&findings); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM task_intelligence WHERE task_id=$1`, task.ID).Scan(&intel); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM components WHERE component_name=$1`, name).Scan(&components); err != nil {
+		t.Fatal(err)
+	}
+	if nodes != nodesBefore || withExperience != 0 || nullExperience != 0 {
+		t.Fatalf("nodes: got %d (before %d), experience filled=%d null=%d", nodes, nodesBefore, withExperience, nullExperience)
+	}
+	if anchors != 0 {
+		t.Fatalf("asset anchors must not be restored, got %d", anchors)
+	}
+	if findings != 1 || intel != 1 {
+		t.Fatalf("findings=%d intelligence=%d", findings, intel)
+	}
+	var findingComponents, pocFiles string
+	if err := d.QueryRow(`SELECT component_ids::text, poc_files::text FROM findings WHERE task_id=$1`, task.ID).Scan(&findingComponents, &pocFiles); err != nil {
+		t.Fatal(err)
+	}
+	if findingComponents != "[]" || pocFiles != "[]" {
+		t.Fatalf("finding columns added after RuoJi6: component_ids=%s poc_files=%s", findingComponents, pocFiles)
+	}
+	var intelComponents string
+	if err := d.QueryRow(`SELECT component_ids::text FROM task_intelligence WHERE task_id=$1`, task.ID).Scan(&intelComponents); err != nil {
+		t.Fatal(err)
+	}
+	if intelComponents != "[]" {
+		t.Fatalf("intelligence component_ids = %s", intelComponents)
+	}
+	if components != 0 {
+		t.Fatalf("network assets must not come back as components, got %d", components)
+	}
+	live, err := d.GetTask(task.ID)
+	if err != nil || live == nil || !live.ShareGlobalComponents {
+		t.Fatalf("restored task = %+v, %v", live, err)
+	}
+	joined := strings.Join(warnings, "\n")
+	for _, want := range []string{
+		"表 assets 的 1 行未恢复",
+		"1 条资产锚点未恢复",
+		"表 findings 的 1 行资产关联已清空",
+		"表 task_intelligence 的 1 行资产关联已清空",
+		"表 task_asset_links 的 1 行未恢复",
+		"表 task_intercept_rules 的 1 行未恢复",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing warning %q in:\n%s", want, joined)
+		}
+	}
+	if err := d.CompleteTaskArchiveRestore(archive.ID); err != nil {
+		t.Fatal(err)
+	}
+}
