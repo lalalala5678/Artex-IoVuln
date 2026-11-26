@@ -1183,7 +1183,7 @@ export default function DashboardPage() {
             <div className="flex flex-col gap-2">
               {componentByType.map(([type, count]) => (
                 <div key={type} className="flex items-center gap-2 text-xs">
-                  <span className="w-8 shrink-0 text-right text-[10px] text-muted-foreground">
+                  <span className="w-14 shrink-0 text-right text-[10px] text-muted-foreground">
                     {componentTypeLabel(type)}
                   </span>
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
