@@ -235,7 +235,10 @@ var trafficToolAgents = []string{"worker", "reporter"}
 // tool-assembly time each built-in tool is filtered by its agent binding / enabled
 // flag and, if kept, wrapped so the model sees the DB-overridden description/schema
 // and缺省入参 get injected. MCP/skill/host tools have no row and pass through.
-func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
+// domainTools builds the domain tools bound to one task; see buildDomainRegForTask.
+type domainTools func(taskID int64) map[string]actool.CoreTool
+
+func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, scopedTools domainTools) {
 	agent.FindingTrafficBindingEnabled = func() bool { return pg.GetBool(settingAgentTrafficBinding, false) }
 	agent.IntelligenceEnabled = func() bool { return pg.GetBool(db.SettingTaskIntelligence, false) }
 	agent.IntelligenceRecord = func(ctx context.Context, taskID, nodeID int64, worker string, input db.IntelligenceInput) (int64, error) {
@@ -305,6 +308,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			byKey[t.Key] = t
 		}
 		runInfo := agent.RunInfoFrom(ctx)
+		taskScope := agent.ToolTaskScopeFrom(ctx)
 		resolve := func(t actool.CoreTool, row *db.Tool) actool.CoreTool {
 			var schema map[string]any
 			if len(row.Schema) > 0 {
@@ -341,6 +345,13 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 				inst, ok := domainReg[row.Key]
 				if !ok {
 					continue // not a domain tool; custom/host tools are injected via hostTools()
+				}
+				// A run bound to a task gets the task-scoped instance: its reads follow the
+				// task's sharing switch instead of returning the whole library.
+				if taskScope > 0 && scopedTools != nil {
+					if taskInst, exists := scopedTools(taskScope)[row.Key]; exists {
+						inst = taskInst
+					}
 				}
 				out = append(out, resolve(inst, row))
 			}
@@ -402,11 +413,19 @@ func contains(ss []string, v string) bool {
 // clear message via ToolSet.needExploration. Binding one of them to a task-less
 // agent in the tools table is therefore a useless tool, not a crash.
 func buildDomainReg(as *db.ComponentStore) map[string]actool.CoreTool {
+	return buildDomainRegForTask(as, 0)
+}
+
+// buildDomainRegForTask is buildDomainReg with the domain tools bound to taskID: a non-zero id
+// makes every task-scoped read (list_components, list_companies, …) follow that task's sharing
+// switch. The exploration store stays nil: the registry is rebuilt per run and never owns a graph.
+func buildDomainRegForTask(as *db.ComponentStore, taskID int64) map[string]actool.CoreTool {
 	if as == nil {
 		return nil
 	}
 	serverTS := agent.NewToolSet(nil, "")
 	serverTS.SetComponentStore(as, as.Companies())
+	serverTS.SetTaskID(taskID)
 	reg := make(map[string]actool.CoreTool)
 	for _, t := range serverTS.AllDomainTools() {
 		reg[t.Name()] = t

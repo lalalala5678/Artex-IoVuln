@@ -4,7 +4,7 @@
   "Agent 登记",
   "Agent 识别",
   "DSL 查询，如 component_name=lighttpd AND port==80",
-  "DSL 查询，如 component_name=lighttpd、status==pending AND type==web",
+  "DSL 查询，如 component_name=lighttpd、status==pending",
   "IDA 安装目录",
   "IDA 无头导出产物；只列本任务的组件，导出后点左侧看函数与代码",
   "IDA 无头导出，产物落任务目录；只供人工查阅，不进 Agent 工具集",

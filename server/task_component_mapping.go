@@ -20,7 +20,10 @@ const (
 // taskComponentMapping starts a visible component-mapping conversation for the task.
 // The component data remains sourced directly from the database and does not depend
 // on this conversation. The conversation is the audit trail for the report
-// (component exposure surface + startup/dependency relations).
+// (component exposure surface + startup/dependency relations). It is bound to the
+// task, so on every turn its list_components / list_companies follow the task's
+// sharing switch: with sharing off the report never contains another task's
+// components or company scopes.
 func (s *Server) taskComponentMapping(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
@@ -38,7 +41,7 @@ func (s *Server) taskComponentMapping(w http.ResponseWriter, r *http.Request) {
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	message := s.componentMappingMessage(taskID)
 	title := fmt.Sprintf("组件梳理 · 任务 #%d", taskID)
-	conversation, err := s.m.pg.CreateConversation(componentMappingAgentKey, title, nil)
+	conversation, err := s.m.pg.CreateTaskConversation(componentMappingAgentKey, title, taskID, nil)
 	if err != nil || conversation == nil {
 		writeErr(w, http.StatusInternalServerError, "创建组件梳理会话失败")
 		return

@@ -647,6 +647,11 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	if ctx.Err() != nil {
 		return
 	}
+	// A conversation an action of a task started is about that task: its domain tools follow the
+	// task's sharing switch on every turn, not only on the one that created it.
+	if c.TaskID != nil && *c.TaskID > 0 {
+		ctx = agent.WithToolTaskScope(ctx, *c.TaskID)
+	}
 	// precedence: the conversation agent's own binding → this conversation's pin → global.
 	ca := s.resolveChatAgent(c)
 	if ca == nil {

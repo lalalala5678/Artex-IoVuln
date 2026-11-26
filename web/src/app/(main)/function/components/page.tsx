@@ -455,7 +455,7 @@ export default function ComponentsPage() {
                 setPage(1);
                 setDsl(v);
               }}
-              placeholder="DSL 查询，如 component_name=lighttpd、status==pending AND type==web"
+              placeholder="DSL 查询，如 component_name=lighttpd、status==pending"
             />
           </div>
           <span className="text-muted-foreground w-24 shrink-0 text-right text-xs tabular-nums" aria-label="命中总数">

@@ -513,11 +513,11 @@ func (t *ToolSet) listUntestedComponents() actool.CoreTool {
 func (t *ToolSet) listComponents() actool.CoreTool {
 	return readTool(
 		"list_components",
-		"查询组件库：DSL 表达式搜索，或按 id/ids 直取；支持分页。默认只返回本任务及直接关联任务的组件；用户开启「共享全局组件」后可查询全局组件。\n"+
+		"查询组件库：DSL 表达式搜索，或按 id/ids 直取；支持分页。带任务上下文时默认只返回本任务及直接关联任务的组件；用户开启「共享全局组件」后可查询全局组件；不带任务上下文时（在对话页里直接调用）查询的是整个组件库。\n"+
 			"DSL：field=value 模糊(ILIKE) | field==value 精确 | field!=value 排除 | 数字字段支持 > >= < <= | 裸词=全文模糊；AND/OR 组合(AND 优先级高)，可用括号分组。组件类型用独立 type 参数，不写进 DSL。\n"+
 			"未传 id/ids 时 dsl 必须非空（不允许无条件全量查询）。\n"+
 			"可用字段：component_name(组件名)、version、vendor、binary_path、config_path、started_by、status(pending|running|completed|ignored)、firmware_sha256、technology(数组，=模糊 ==精确)、port(整数)。\n"+
-			"示例：status==pending AND type==web ；component_name=lighttpd ；port==1883",
+			"示例：status==pending（组件类型用独立的 type 参数，如 type=web）；component_name=lighttpd ；port==1883",
 		obj(map[string]any{
 			"dsl":    str(`DSL 查询表达式（语法/字段见工具描述）。未传 id/ids 时必须非空。`),
 			"type":   str("组件类型过滤：web|mqtt|ros|ssh|telnet|upnp|onvif|rtsp|ftp|other（独立字段，可与 dsl 叠加；单独 type 不足以查询，仍需 dsl）"),
@@ -570,8 +570,9 @@ func (t *ToolSet) listComponents() actool.CoreTool {
 func (t *ToolSet) listCompanies() actool.CoreTool {
 	return readTool(
 		"list_companies",
-		"列出当前任务可见的【企业/公司】及其范围(scope)与可见组件数。企业模块仅作为组织维度保留，组件不按企业归属。"+
-			"默认只列本任务及直接关联任务相关的企业；用户开启「共享全局组件」后可查询全局企业。"+
+		"列出【企业/公司】及其范围(scope)与可见组件数。企业模块仅作为组织维度保留，组件不按企业归属。"+
+			"带任务上下文时默认只列本任务及直接关联任务相关的企业；用户开启「共享全局组件」后可查询全局企业；"+
+			"不带任务上下文时（在对话页里直接调用）列出全部企业。"+
 			"可选 search 按公司名模糊过滤(不区分大小写)，留空返回全部。",
 		obj(map[string]any{
 			"search": str("按公司名模糊过滤(可选，不区分大小写)；留空返回全部"),

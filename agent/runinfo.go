@@ -31,6 +31,28 @@ func explorationID(ts *db.ExplorationStore) int64 {
 	return ts.ID()
 }
 
+// toolTaskScopeKey binds the domain tools of one run to a task. A conversation an action of a
+// task started (the 组件梳理 report of the coverage page) is about that task: its
+// list_components / list_companies then follow the task's sharing switch on every turn, while
+// the chat page's own conversations stay task-less and read the whole library.
+type toolTaskScopeKey struct{}
+
+// WithToolTaskScope makes the domain tools of this run follow taskID's sharing switch.
+func WithToolTaskScope(ctx context.Context, taskID int64) context.Context {
+	return context.WithValue(ctx, toolTaskScopeKey{}, taskID)
+}
+
+// ToolTaskScopeFrom returns the task the domain tools are bound to, 0 for none.
+func ToolTaskScopeFrom(ctx context.Context) int64 {
+	if ctx == nil {
+		return 0
+	}
+	if id, ok := ctx.Value(toolTaskScopeKey{}).(int64); ok {
+		return id
+	}
+	return 0
+}
+
 type runInfoKey struct{}
 
 // WithRunInfo attaches run attribution to ctx.
