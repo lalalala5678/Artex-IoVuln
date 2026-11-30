@@ -13,19 +13,22 @@ project's logo. The script reads only the font file and writes:
   web/src/app/apple-icon.png   180 px, opaque square (iOS applies its own mask)
   web/public/logo-mark.png     512 px, the mark on its tile: what the sidebar shows
   web/public/logo.png          640 px square, the mark above the wordmark: login and setup pages
-  images/logo-light.png       README logo for light pages (dark wordmark)
-  images/logo-dark.png        README logo for dark pages (light wordmark)
+  images/logo.png             README logo: the mark and the wordmark on one dark plate
   images/logo-mark.svg        the same mark as vectors, for anything else
 
 The tile is dark with a light mark, so it reads on light and dark interfaces alike. Below
 about 48 px the pins and the three waves run into each other, so the small variant draws
-two waves and thicker strokes."""
+two waves and thicker strokes.
+
+The README logo carries its own dark plate because the page cannot choose a variant for
+it: a colour-scheme query follows the browser, and GitHub's theme need not follow the
+browser. A light wordmark would vanish on a dark theme, a dark one on a light theme."""
 import math
 import os
 import struct
 import sys
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 ROOT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", ".."))
 FONT = os.path.join(ROOT, "web", "node_modules", "geist", "dist", "fonts", "geist-sans", "Geist-Bold.ttf")
@@ -111,24 +114,38 @@ def layer(colour, mask):
     return out
 
 
-def tile(small=False, radius=TILE_RADIUS):
-    """The mark on a dark tile of the 512 box, at the supersampled size."""
-    size = 512 * SUPERSAMPLE
-    column = Image.new("RGB", (1, size))
-    column.putdata([tuple(round(top + (bottom - top) * y / (size - 1)) for top, bottom in zip(TILE_TOP, TILE_BOTTOM))
-                    for y in range(size)])
-    out = column.resize((size, size), Image.BILINEAR).convert("RGBA")
-    shape = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(shape).rounded_rectangle([0, 0, size - 1, size - 1], radius=round(radius * SUPERSAMPLE), fill=255)
+def plate(width, height, radius):
+    """The tile's gradient on a rounded shape with a faint edge, at the supersampled scale."""
+    column = Image.new("RGB", (1, height))
+    column.putdata([tuple(round(top + (bottom - top) * y / (height - 1)) for top, bottom in zip(TILE_TOP, TILE_BOTTOM))
+                    for y in range(height)])
+    out = column.resize((width, height), Image.BILINEAR).convert("RGBA")
+    shape = Image.new("L", (width, height), 0)
+    ImageDraw.Draw(shape).rounded_rectangle([0, 0, width - 1, height - 1], radius=radius, fill=255)
     out.putalpha(shape)
-    for shapes, colour in zip(mark_shapes(small), (STRUCTURE, ACCENT)):
-        out.alpha_composite(layer(colour, paint(shapes, SUPERSAMPLE)))
     if radius:
-        # A faint edge keeps the tile's outline on dark surfaces; it fades out below about 64 px.
-        edge = Image.new("L", (size, size), 0)
-        ImageDraw.Draw(edge).rounded_rectangle([0, 0, size - 1, size - 1], radius=round(radius * SUPERSAMPLE),
+        # A faint edge keeps the outline on dark surfaces; it fades out below about 64 px.
+        edge = Image.new("L", (width, height), 0)
+        ImageDraw.Draw(edge).rounded_rectangle([0, 0, width - 1, height - 1], radius=radius,
                                                outline=26, width=SUPERSAMPLE)
         out.alpha_composite(layer((255, 255, 255), edge))
+    return out
+
+
+def mark_image(small=False):
+    """The mark alone, cropped to its ink, at the supersampled scale."""
+    masks = [paint(shapes, SUPERSAMPLE) for shapes in mark_shapes(small)]
+    out = Image.new("RGBA", (512 * SUPERSAMPLE,) * 2, (0, 0, 0, 0))
+    for mask, colour in zip(masks, (STRUCTURE, ACCENT)):
+        out.alpha_composite(layer(colour, mask))
+    return out.crop(ImageChops.lighter(*masks).getbbox())
+
+
+def tile(small=False, radius=TILE_RADIUS):
+    """The mark on a dark tile of the 512 box, at the supersampled size."""
+    out = plate(512 * SUPERSAMPLE, 512 * SUPERSAMPLE, round(radius * SUPERSAMPLE))
+    for shapes, colour in zip(mark_shapes(small), (STRUCTURE, ACCENT)):
+        out.alpha_composite(layer(colour, paint(shapes, SUPERSAMPLE)))
     return out
 
 
@@ -159,12 +176,17 @@ def wordmark(height, ink, tint):
     return out
 
 
-def side_by_side(mark, word, gap):
-    """Two transparent images in a row, vertically centred."""
-    height = max(mark.size[1], word.size[1])
-    out = Image.new("RGBA", (mark.size[0] + gap + word.size[0], height), (0, 0, 0, 0))
-    out.alpha_composite(mark, (0, (height - mark.size[1]) // 2))
-    out.alpha_composite(word, (mark.size[0] + gap, (height - word.size[1]) // 2))
+def logo(height):
+    """The mark and the wordmark on one dark plate, `height` px tall: the README logo."""
+    mark = mark_image()
+    mark = mark.resize((round(mark.size[0] * height * 0.72 / mark.size[1]), round(height * 0.72)), Image.LANCZOS)
+    word = wordmark(round(height * 0.47), INK["dark"], TINT["dark"])
+    pad = gap = round(height * 0.19)
+    width = pad + mark.size[0] + gap + word.size[0] + pad
+    out = plate(width * SUPERSAMPLE, height * SUPERSAMPLE, round(height * 0.22) * SUPERSAMPLE)
+    out = out.resize((width, height), Image.LANCZOS)
+    out.alpha_composite(mark, (pad, (height - mark.size[1]) // 2))
+    out.alpha_composite(word, (pad + mark.size[0] + gap, (height - word.size[1]) // 2))
     return out
 
 
@@ -239,8 +261,7 @@ def main():
         "web/src/app/apple-icon.png": reduced(tile(radius=0), 180).convert("RGB"),
         "web/public/logo-mark.png": reduced(icon, 512),
         "web/public/logo.png": square_logo(640),
-        "images/logo-light.png": side_by_side(reduced(icon, 256), wordmark(120, INK["light"], TINT["light"]), 48),
-        "images/logo-dark.png": side_by_side(reduced(icon, 256), wordmark(120, INK["dark"], TINT["dark"]), 48),
+        "images/logo.png": logo(256),
         "images/logo-mark.svg": mark_svg().encode("utf-8"),
     }
 

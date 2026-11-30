@@ -1,9 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/logo-dark.png">
-  <img src="images/logo-light.png" alt="Artex-IoVuln" width="560">
-</picture>
+<img src="images/logo.png" alt="Artex-IoVuln" width="560">
 
 **面向物联网与车联网的 LLM 多 Agent 漏洞挖掘与固件审计平台**
 
