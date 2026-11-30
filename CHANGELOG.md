@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 变更
+
+- **内置更新源改为本仓库**（`lalalala5678/Artex-IoVuln`）：「版本与更新」卡片和一键更新不再指向上游 ARTEX-IOT 的 Releases。本仓库发布正式 Release 之后才能在页面上检查和安装更新；在那之前点「检查更新」会提示「尚未发布正式版本」，请用手动方式升级。
+
 ## [0.3.17] - 2026-11-26
 
 本版本是 **Artex-IoVuln** 的第一个版本：把 [RuoJi6/ARTEX](https://github.com/RuoJi6/ARTEX) v0.3.31（自主渗透测试主线）合并进 ARTEX-IOT（固件审计分支），版本号沿用 ARTEX-IOT 的编号。合并以 ARTEX-IOT 的固件审计与组件模型为底，带入 RuoJi6 的编排与平台能力；相对两个上游的取舍见 README「本次合并的取舍」。

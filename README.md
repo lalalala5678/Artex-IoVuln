@@ -186,9 +186,22 @@ server {
 
 ## 更新与升级
 
-> ⚠️ **暂时不要用页面上的「一键更新」。** 内置更新源仍指向上游 ARTEX-IOT 的 Releases：点更新会下载并覆盖成 ARTEX-IOT 的发行版，本仓库的功能会丢失。切换更新源之前，请用下面的手动方式升级。
-
 > 升级只换程序、不动数据：`./data`（jwt.key / SQLite 等）、`./skills` 与你的 PostgreSQL 都会保留。**数据库迁移无需手动执行**——`artex` 每次启动会幂等重跑 `schema.sql`（含 `ADD COLUMN` / `CREATE INDEX IF NOT EXISTS`），即「重启即迁移」。升级前仍建议先备份 `./data` 与数据库，或在「系统配置」里下载一份完整备份。
+
+升级有两种方式：本仓库发布正式 Release 之后，可以在页面上**一键更新**；在此之前，或者想自己控制每一步，用**手动升级**。
+
+### 页面一键更新
+
+更新源是本仓库自己的 Releases（`lalalala5678/Artex-IoVuln`）。在**系统配置**页（侧边栏「系统配置」→ `/system/settings`）的**版本与更新**卡片里可以直接检查并安装新版本，无需登录服务器。本仓库发布第一个正式 Release 之前，这里会提示「尚未发布正式版本」，请先用下面的[手动升级](#手动升级)。
+
+点「更新」后：下载当前平台的发布包 → 比对 Release 的 `SHA256SUMS` → 用 `-h` 冒烟测试新二进制 → 暂存为 `artex.new` → 程序退出，由 `start.sh` / `start.bat` 重新拉起并完成换装。页面会自动等到新版本上线后刷新。
+
+- **失败不会留下坏程序**：校验或冒烟不通过就丢弃暂存件、继续跑当前版本；换装后的新版若连续 3 次启动失败，会自动回滚到 `artex.old`（失败的那个留作 `artex.failed` 供排查）。
+- **随时可回退**：上一版本保留为 `artex.old`，卡片上有「回滚到上一版本」。注意数据库结构不会回退。
+- **更新会中断正在运行的任务**——更新即重启，请在空闲时进行。
+- **开发构建不给更新**：版本号是 `dev` 或 `git describe` 带后缀时禁用，避免正式版覆盖掉本地调试的二进制。
+- **Docker 部署要留意**：容器内更新只替换程序本身，不更新镜像里的 playwright / nmap 等工具链，而且重建容器后会退回镜像自带的版本；需要连镜像一起升级时用 `docker compose pull`。
+- 访问 GitHub 需要代理时，在同一页面配置**全局代理**即可，更新链路会走它。更新只从 GitHub 域名下载并强制 HTTPS。
 
 ### 手动升级
 
@@ -227,9 +240,11 @@ server {
 
 ### 内置更新源
 
-更新源写死在 `selfupdate/github.go` 的 `const Repo`，目前仍是 ARTEX-IOT 的 Releases（`buobo/ARTEX-IOT`）。这里刻意不做成运行时可配项：更新源可配等于给任何能改配置的人一条替换二进制的通道，对一个安全平台来说这个口子不能开。Go module 路径同样沿用上游（`github.com/Autumn-27/artex`），不影响升级。
+更新源写死在 `selfupdate/github.go` 的 `const Repo`，指向本仓库（`lalalala5678/Artex-IoVuln`）。这里刻意不做成运行时可配项：更新源可配等于给任何能改配置的人一条替换二进制的通道，对一个安全平台来说这个口子不能开。Go module 路径同样沿用上游（`github.com/Autumn-27/artex`），不影响升级。
 
-版本号是 `dev` 时一键更新会被禁用；只有更新源仓库发布了正式 Release（非 draft、非 prerelease，附 `artex-<版本>-<os>-<arch>.zip` 与 `SHA256SUMS`），页面才会比对并下载。更新源仓库为私有时，要给运行 artex 的后端进程设置 `ARTEX_UPDATE_GITHUB_TOKEN`（只需该仓库的 **Contents: read** 权限；令牌只在后端使用，不发送给浏览器，也不要提交到 Git）。公开仓库则无需令牌。
+页面只认更新源仓库的**正式 Release**（非 draft、非 prerelease），附件需要 `artex-<版本>-<os>-<arch>.zip` 与 `SHA256SUMS`。它们由 Release 工作流（`.github/workflows/release.yml`，推送 `v*` tag 或手动指定一个已存在的 tag 触发）生成，同时发布 Docker Hub 镜像；工作流要求先在仓库里配置 Actions 变量 `ARTEX_DOCKER_IMAGE` 和密钥 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`。流程跑完后 Release 自动转为正式发布，一键更新才能看到它。
+
+更新源仓库为私有时，要给运行 artex 的后端进程设置 `ARTEX_UPDATE_GITHUB_TOKEN`（只需该仓库的 **Contents: read** 权限；令牌只在后端使用，不发送给浏览器，也不要提交到 Git）。公开仓库则无需令牌。
 
 ## REA 逆向工具
 
