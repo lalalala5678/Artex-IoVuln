@@ -1009,7 +1009,9 @@ func (d *DB) SkillAgents(skillName string) ([]int64, error) {
 	return out, rows.Err()
 }
 
-// SetAgentSkillVisibility replaces all skill visibility for an agent.
+// SetAgentSkillVisibility replaces all skill visibility for an agent. The built-in
+// defaults left out of names are stored as off instead of being dropped: the startup
+// seed inserts a default wherever no row exists, so a dropped row would come back.
 func (d *DB) SetAgentSkillVisibility(agentID int64, names []string) error {
 	tx, err := d.Begin()
 	if err != nil {
@@ -1025,17 +1027,20 @@ ON CONFLICT (agent_id,skill_name) DO UPDATE SET enabled=true`, agentID, name); e
 			return err
 		}
 	}
+	if _, err := tx.Exec(`
+INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled)
+SELECT $1, skill, false FROM unnest($2::text[]) AS skill
+ON CONFLICT (agent_id, skill_name) DO NOTHING`, agentID, builtinDefaultSkills); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
-// ToggleSkillVisibility sets one (agent, skill_name) visibility on/off.
+// ToggleSkillVisibility sets one (agent, skill_name) visibility on/off. Off is stored
+// as a disabled row, not as a deleted one — see SetAgentSkillVisibility.
 func (d *DB) ToggleSkillVisibility(agentID int64, skillName string, on bool) error {
-	if on {
-		_, err := d.Exec(`INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled) VALUES ($1,$2,true)
-ON CONFLICT (agent_id,skill_name) DO UPDATE SET enabled=true`, agentID, skillName)
-		return err
-	}
-	_, err := d.Exec(`DELETE FROM agent_skill_visibility WHERE agent_id=$1 AND skill_name=$2`, agentID, skillName)
+	_, err := d.Exec(`INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled) VALUES ($1,$2,$3)
+ON CONFLICT (agent_id,skill_name) DO UPDATE SET enabled=$3`, agentID, skillName, on)
 	return err
 }
 

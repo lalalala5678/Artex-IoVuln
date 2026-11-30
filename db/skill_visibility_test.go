@@ -72,3 +72,70 @@ func TestOpenSeedsBuiltinSkillDefaults(t *testing.T) {
 		}
 	}
 }
+
+// A skill the user turns off for an agent stays off. The startup seed inserts a built-in
+// default wherever no row exists, so "off" has to be written down, not deleted.
+func TestSkillTurnedOffStaysOffAcrossReopen(t *testing.T) {
+	dsn := testDSN(t)
+	d, err := Open(dsn)
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	worker := builtinAgentIDs(t, d, "worker")["worker"]
+	before, err := d.AgentSkillNames(worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := d.SetAgentSkillVisibility(worker, before); err != nil {
+			t.Errorf("restore the skills of the worker: %v", err)
+		}
+	})
+	const skill = "rea-reverse"
+	if !slices.Contains(before, skill) {
+		t.Fatalf("the worker does not see %s by default: %v", skill, before)
+	}
+	off := func(step string) {
+		t.Helper()
+		names, err := d.AgentSkillNames(worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agents, err := d.SkillAgents(skill)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(names, skill) || slices.Contains(agents, worker) {
+			t.Fatalf("after %s and a restart the worker sees %s again (skills %v)", step, skill, names)
+		}
+	}
+
+	// The per-skill switch.
+	if err := d.ToggleSkillVisibility(worker, skill, false); err != nil {
+		t.Fatal(err)
+	}
+	reopen(t, dsn)
+	off("the switch was turned off")
+
+	// Saving the agent with the skill left out of its list.
+	kept := slices.DeleteFunc(slices.Clone(before), func(name string) bool { return name == skill })
+	if err := d.SetAgentSkillVisibility(worker, kept); err != nil {
+		t.Fatal(err)
+	}
+	reopen(t, dsn)
+	off("the agent was saved without it")
+
+	// And back on again.
+	if err := d.ToggleSkillVisibility(worker, skill, true); err != nil {
+		t.Fatal(err)
+	}
+	reopen(t, dsn)
+	names, err := d.AgentSkillNames(worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(names, before) {
+		t.Fatalf("after turning it back on and a restart the worker sees %v, want %v", names, before)
+	}
+}

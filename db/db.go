@@ -447,6 +447,16 @@ var builtinSkillVisibility = map[string][]string{
 	"rea-reverse": {"auto", "pentest", "worker"},
 }
 
+// builtinDefaultSkills lists the skills of builtinSkillVisibility. SetAgentSkillVisibility
+// stores the ones an agent is not given as off, so the seed below does not return them.
+var builtinDefaultSkills = func() []string {
+	names := make([]string, 0, len(builtinSkillVisibility))
+	for name := range builtinSkillVisibility {
+		names = append(names, name)
+	}
+	return names
+}()
+
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
 // agents. Insert-if-absent (ON CONFLICT DO NOTHING) so a user's later toggle-off is
 // never resurrected on restart — matches the browser-MCP / intercept-rule seed policy.

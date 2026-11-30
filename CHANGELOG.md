@@ -9,6 +9,10 @@
 - **内置更新源改为本仓库**（`lalalala5678/Artex-IoVuln`）：「版本与更新」卡片和一键更新不再指向上游 ARTEX-IOT 的 Releases。本仓库发布正式 Release 之后才能在页面上检查和安装更新；在那之前点「检查更新」会提示「尚未发布正式版本」，请用手动方式升级。
 - **`firmware-extract` skill 默认对执行类 Agent 可见**（auto / pentest / worker），与其它内置 skill 一致——此前它默认不可见，worker 不知道有这个 skill。已有部署升级后重启即生效；不想让某个 Agent 用它，在「Skill」页关掉即可。
 
+### 修复的问题
+
+- **对某个 Agent 关闭的内置 skill 在重启后不再自动打开**：关闭现在记成一条禁用记录，不再把记录删掉。此前关闭只是删行，而启动时会为没有记录的内置 skill 重新写入默认可见，于是每次重启都会恢复；代码注释里承诺的「用户的关闭不会被恢复」实际并没有做到（两个上游同样如此）。
+
 ## [0.3.17] - 2026-11-26
 
 本版本是 **Artex-IoVuln** 的第一个版本：把 [RuoJi6/ARTEX](https://github.com/RuoJi6/ARTEX) v0.3.31（自主渗透测试主线）合并进 ARTEX-IOT（固件审计分支），版本号沿用 ARTEX-IOT 的编号。合并以 ARTEX-IOT 的固件审计与组件模型为底，带入 RuoJi6 的编排与平台能力；相对两个上游的取舍见 README「本次合并的取舍」。
