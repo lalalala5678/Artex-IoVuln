@@ -45,6 +45,8 @@ Artex-IoVuln 把一次物联网漏洞挖掘的完整流程放进同一个控制�
 | <img src="screenshots/chat.png" alt="人在环路对话"> | <img src="screenshots/intelligence.png" alt="任务情报"> |
 | **审批记录** — 命令、参数、命中规则与放行理由 | **Agent 管理** — 提示词、LLM、工具与运行预算 |
 | <img src="screenshots/approvals.png" alt="审批记录"> | <img src="screenshots/agents.png" alt="Agent"> |
+| **任务流量** — 录制的请求与响应，可关联为漏洞证据 | **系统配置** — 更新、备份与迁移、访问验证等开关 |
+| <img src="screenshots/traffic.png" alt="任务流量"> | <img src="screenshots/settings.png" alt="系统配置"> |
 
 ## 安装
 
