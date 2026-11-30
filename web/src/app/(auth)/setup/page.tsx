@@ -73,7 +73,7 @@ export default function SetupPage() {
           <div className="absolute size-60 rounded-full border border-primary-foreground/15" />
           <div className="absolute size-40 rounded-full border border-primary-foreground/20" />
           <div className="relative rounded-3xl bg-white p-3 shadow-xl">
-            {/* 新 logo 自带白底，不能再用 brightness-0 invert（那会把整块变成纯白） */}
+            {/* logo 是透明底、深色字标，靠外面这张白卡片衬底；不能用 brightness-0 invert（会把底块和字标一起反相） */}
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={APP_CONFIG.logo} alt="Artex-IoVuln" width={160} height={160} className="block" />
           </div>
