@@ -7,6 +7,7 @@
 ### 变更
 
 - **内置更新源改为本仓库**（`lalalala5678/Artex-IoVuln`）：「版本与更新」卡片和一键更新不再指向上游 ARTEX-IOT 的 Releases。本仓库发布正式 Release 之后才能在页面上检查和安装更新；在那之前点「检查更新」会提示「尚未发布正式版本」，请用手动方式升级。
+- **`firmware-extract` skill 默认对执行类 Agent 可见**（auto / pentest / worker），与其它内置 skill 一致——此前它默认不可见，worker 不知道有这个 skill。已有部署升级后重启即生效；不想让某个 Agent 用它，在「Skill」页关掉即可。
 
 ## [0.3.17] - 2026-11-26
 

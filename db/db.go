@@ -434,6 +434,8 @@ func reaAvailable() bool {
 // the user turns them on per-agent when needed.
 var builtinSkillVisibility = map[string][]string{
 	"api-recon": {"auto", "pentest", "worker"},
+	// 固件解包是固件审计的第一步：默认绑给执行类 agent，否则 worker 不知道有这个 skill。
+	"firmware-extract": {"auto", "pentest", "worker"},
 	// IoT / 非 Web 协议测试 skill：默认绑给执行类 agent，与 api-recon 一致。
 	"mqtt-iov":      {"auto", "pentest", "worker"},
 	"satcom-recon":  {"auto", "pentest", "worker"},
